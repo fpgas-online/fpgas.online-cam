@@ -11,8 +11,10 @@ name: Build and publish deb
 #
 # Gated on CI: triggered when the "CI" workflow (shellcheck, the unit tests and
 # the end-to-end test) completes for main, and the publish step only runs when
-# that run succeeded, so a red commit never reaches the release. push:tags stays for cutting a new series directly,
-# and workflow_dispatch for manual re-runs.
+# that run succeeded, so a red commit never reaches the release. push:tags is
+# for cutting a new series directly, and workflow_dispatch for manual re-runs:
+# both first look up that CI passed on the same commit on main, and fail when
+# it did not.
 #
 # Ported from fpgas-online/fpgas.online-tt (tweed rebuild B1-8/B1-9,
 # 2026-08-25): the old tag-gated workflow never published — no v* tag was
@@ -28,6 +30,7 @@ on:
 
 permissions:
   contents: write # to create/update the current series GitHub Release
+  actions: read # to look up the commit's CI run
 
 jobs:
   build:
@@ -51,6 +54,22 @@ jobs:
           # workflow_run checkout would otherwise use and may already be past).
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 0 # full history + tags so deb-version.py can describe
+
+      - name: CI passed on this commit on main
+        if: github.event_name != 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse HEAD)" # what is built: a tag may be an object of its own
+          passed="$(gh run list --workflow ci.yml --branch main --event push \
+            --commit "$commit" --status success --json url --jq '.[].url')"
+          if [ -z "$passed" ]; then
+            echo "::error::no successful CI run of a push to main for $commit: only a commit on main that passed ci.yml is published"
+            exit 1
+          fi
+          echo "$passed"
 
       - name: Install nfpm
         env:
@@ -85,9 +104,11 @@ jobs:
             exit 1
           fi
           if ! gh release view "$SERIES" >/dev/null 2>&1; then
+            # another build may create it at the same moment: then it is there now
             gh release create "$SERIES" --prerelease \
               --title "Debian packages (rolling, series $SERIES)" \
-              --notes "Rolling .deb builds of fpgas-online-cam for series $SERIES: one asset per green commit on main (version from git describe). Consumed by https://github.com/fpgas-online/apt."
+              --notes "Rolling .deb builds of fpgas-online-cam for series $SERIES: one asset per green commit on main (version from git describe). Consumed by https://github.com/fpgas-online/apt." ||
+              gh release view "$SERIES" --json url
           fi
           gh release upload "$SERIES" dist/*.deb --clobber
           echo "Published to release $SERIES: $(ls dist/*.deb)"
