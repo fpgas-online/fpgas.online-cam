@@ -74,6 +74,54 @@ def systemd_stand_in(path: Path) -> list[str]:
     return told
 
 
+def start_nginx(prefix: Path) -> subprocess.Popen:
+    """nginx-rtmp in a scratch prefix, as the stream server runs it."""
+    # When run as root (docker/CI) nginx's workers drop to www-data, which
+    # must read www/ and write HLS files into hls/; mkdtemp gives 0700.
+    prefix.chmod(0o755)
+    for d in ("hls", "www", "tmp"):
+        (prefix / d).mkdir()
+        (prefix / d).chmod(0o777)  # mkdir(mode=) is masked by umask
+    shutil.copy(CI / "player.html", prefix / "www" / "player.html")
+    shutil.copy(CI / "whep.html", prefix / "www" / "whep.html")
+    if Path(READER_JS).exists():
+        shutil.copy(READER_JS, prefix / "www" / "mediamtx-reader.js")
+    conf = prefix / "nginx.conf"
+    conf.write_text((CI / "nginx.conf").read_text().replace("@PREFIX@", str(prefix)))
+    return subprocess.Popen(["nginx", "-p", str(prefix), "-c", str(conf)],
+                            stdout=(prefix / "nginx.out").open("w"), stderr=subprocess.STDOUT)
+
+
+def start_cam(prefix: Path, pattern: str, fps: int, gop: int) -> tuple[subprocess.Popen, list[str]]:
+    """The real gst-libcam.sh with a test picture for a camera, and what it tells systemd."""
+    env = dict(os.environ,
+               # capsfilter as an element: gst-launch grammar does not allow
+               # "caps ! caps" and the script adds its own caps after CAM_SRC.
+               CAM_SRC=f"videotestsrc is-live=true pattern={pattern} ! capsfilter caps=video/x-raw,width=1280,height=720",
+               RTMP_DEST=RTMP, FPS=str(fps), GOP=str(gop),
+               NOTIFY_SOCKET=str(prefix / "notify"), READY_SECS="1", WATCH_SECS="1",
+               # no control group of its own here, as a systemd unit has: an empty one
+               CGROUP_FS=str(prefix / "cgroup"))
+    group = Path("/proc/self/cgroup").read_text().splitlines()[0].split(":", 2)[2]
+    (prefix / "cgroup" / group.lstrip("/")).mkdir(parents=True)
+    (prefix / "cgroup" / group.lstrip("/") / "cgroup.procs").touch()
+    told = systemd_stand_in(prefix / "notify")
+    cam = subprocess.Popen(["bash", "-x", str(REPO / "gst-libcam.sh")], env=env,  # -x as the shebang has
+                           stdout=(prefix / "cam.out").open("w"), stderr=subprocess.STDOUT)
+    return cam, told
+
+
+def stop(procs: list[subprocess.Popen]) -> None:
+    for p in reversed(procs):
+        if p.poll() is None:
+            p.send_signal(signal.SIGTERM)
+    for p in procs:
+        try:
+            p.wait(10)
+        except subprocess.TimeoutExpired:
+            p.kill()
+
+
 def url_get(url: str) -> str:
     with urllib.request.urlopen(url, timeout=5) as r:
         return r.read().decode()
@@ -93,24 +141,11 @@ def main() -> int:
     args = ap.parse_args()
 
     prefix = Path(tempfile.mkdtemp(prefix="cam-e2e-"))
-    # When run as root (docker/CI) nginx's workers drop to www-data, which
-    # must read www/ and write HLS files into hls/; mkdtemp gives 0700.
-    prefix.chmod(0o755)
-    for d in ("hls", "www", "tmp"):
-        (prefix / d).mkdir()
-        (prefix / d).chmod(0o777)  # mkdir(mode=) is masked by umask
-    shutil.copy(CI / "player.html", prefix / "www" / "player.html")
-    shutil.copy(CI / "whep.html", prefix / "www" / "whep.html")
-    if Path(READER_JS).exists():
-        shutil.copy(READER_JS, prefix / "www" / "mediamtx-reader.js")
-    conf = prefix / "nginx.conf"
-    conf.write_text((CI / "nginx.conf").read_text().replace("@PREFIX@", str(prefix)))
     print(f"[e2e] prefix {prefix}", flush=True)
 
     procs: list[subprocess.Popen] = []
     try:
-        nginx = subprocess.Popen(["nginx", "-p", str(prefix), "-c", str(conf)],
-                                 stdout=(prefix / "nginx.out").open("w"), stderr=subprocess.STDOUT)
+        nginx = start_nginx(prefix)
         procs.append(nginx)
         wait_for("nginx http", lambda: http_get("/player.html").startswith("<!DOCTYPE"), 15)
 
@@ -123,20 +158,7 @@ def main() -> int:
             procs.append(mm)
             wait_for("mediamtx api", lambda: "itemCount" in url_get(MEDIAMTX_API + "/v3/paths/list"), 15)
 
-        env = dict(os.environ,
-                   # capsfilter as an element: gst-launch grammar does not allow
-                   # "caps ! caps" and the script adds its own caps after CAM_SRC.
-                   CAM_SRC="videotestsrc is-live=true pattern=ball ! capsfilter caps=video/x-raw,width=1280,height=720",
-                   RTMP_DEST=RTMP, FPS=str(args.fps), GOP=str(args.gop or args.fps),
-                   NOTIFY_SOCKET=str(prefix / "notify"), READY_SECS="1", WATCH_SECS="1",
-                   # no control group of its own here, as a systemd unit has: an empty one
-                   CGROUP_FS=str(prefix / "cgroup"))
-        group = Path("/proc/self/cgroup").read_text().splitlines()[0].split(":", 2)[2]
-        (prefix / "cgroup" / group.lstrip("/")).mkdir(parents=True)
-        (prefix / "cgroup" / group.lstrip("/") / "cgroup.procs").touch()
-        told = systemd_stand_in(prefix / "notify")
-        cam = subprocess.Popen(["bash", "-x", str(REPO / "gst-libcam.sh")], env=env,  # -x as the shebang has
-                               stdout=(prefix / "cam.out").open("w"), stderr=subprocess.STDOUT)
+        cam, told = start_cam(prefix, "ball", args.fps, args.gop or args.fps)
         procs.append(cam)
         # Playlist appears once the first fragment closes; needs >= 3 entries for VHS to play live.
         wait_for("HLS playlist with 3 fragments",
@@ -191,14 +213,7 @@ def main() -> int:
             print("[e2e] PASSED", flush=True)
         return rc
     finally:
-        for p in reversed(procs):
-            if p.poll() is None:
-                p.send_signal(signal.SIGTERM)
-        for p in procs:
-            try:
-                p.wait(10)
-            except subprocess.TimeoutExpired:
-                p.kill()
+        stop(procs)
         if args.keep:
             print(f"[e2e] kept {prefix}", flush=True)
         else:
