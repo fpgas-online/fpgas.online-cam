@@ -46,14 +46,15 @@ jobs:
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_branch == 'main' &&
        github.event.workflow_run.head_repository.full_name == github.repository)
-    # One at a time: two builds could both try to create a new series' release.
-    # GitHub keeps only the newest of the builds that wait, so an older commit's
-    # package may be left out when a newer one is on its way.
-    concurrency:
-      group: build-deb
-      cancel-in-progress: false
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          # Pin to the SHA CI validated, not the default-branch HEAD (which a
+          # workflow_run checkout would otherwise use and may already be past).
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0 # full history + tags so deb-version.py can describe
+
       - name: CI passed on this commit on main
         if: github.event_name != 'workflow_run'
         env:
@@ -61,20 +62,14 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          commit="$(git rev-parse HEAD)" # what is built: a tag may be an object of its own
           passed="$(gh run list --workflow ci.yml --branch main --event push \
-            --commit "$GITHUB_SHA" --status success --json url --jq '.[].url')"
+            --commit "$commit" --status success --json url --jq '.[].url')"
           if [ -z "$passed" ]; then
-            echo "::error::no successful CI run of a push to main for $GITHUB_SHA: merge it and let CI pass, then run this again"
+            echo "::error::no successful CI run of a push to main for $commit: only a commit on main that passed ci.yml is published"
             exit 1
           fi
           echo "$passed"
-
-      - uses: actions/checkout@v4
-        with:
-          # Pin to the SHA CI validated, not the default-branch HEAD (which a
-          # workflow_run checkout would otherwise use and may already be past).
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
-          fetch-depth: 0 # full history + tags so deb-version.py can describe
 
       - name: Install nfpm
         env:
@@ -109,9 +104,11 @@ jobs:
             exit 1
           fi
           if ! gh release view "$SERIES" >/dev/null 2>&1; then
+            # another build may create it at the same moment: then it is there now
             gh release create "$SERIES" --prerelease \
               --title "Debian packages (rolling, series $SERIES)" \
-              --notes "Rolling .deb builds of fpgas-online-cam for series $SERIES: one asset per green commit on main (version from git describe). Consumed by https://github.com/fpgas-online/apt."
+              --notes "Rolling .deb builds of fpgas-online-cam for series $SERIES: one asset per green commit on main (version from git describe). Consumed by https://github.com/fpgas-online/apt." ||
+              gh release view "$SERIES" --json url
           fi
           gh release upload "$SERIES" dist/*.deb --clobber
           echo "Published to release $SERIES: $(ls dist/*.deb)"
