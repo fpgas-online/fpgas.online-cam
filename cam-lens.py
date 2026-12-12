@@ -58,7 +58,7 @@ AF_DIR = pathlib.Path(os.environ.get("FPGAS_CAM_AF_DIR", "/usr/share/fpgas-onlin
 TUNING_DIR = pathlib.Path(os.environ.get("FPGAS_CAM_TUNING_DIR", "/usr/share/libcamera/ipa/rpi"))
 RUN_DIR = pathlib.Path(os.environ.get("FPGAS_CAM_RUN_DIR", "/run/fpgas-cam"))
 VERDICT = RUN_DIR / "lens-verdict"  # "fixed-focus" or "failed: ...", for this boot
-STUCK = RUN_DIR / "lens-capture-stuck"  # the pid of a probe capture that would not die
+CAPTURE = RUN_DIR / "lens-capture-pid"  # of the probe capture, from its start until it is known to have ended
 PROC = pathlib.Path(os.environ.get("FPGAS_CAM_PROC", "/proc"))
 UNBOUND = RUN_DIR / "lens-unbound.json"  # what bind_lens has unbound and not yet bound again
 
@@ -108,19 +108,20 @@ class CaptureStuckError(Exception):
 
     def __init__(self, pid):
         super().__init__(f"the probe capture (pid {pid}) did not die when killed")
-        self.pid = pid
 
 
 def check_not_stuck():
-    """CaptureStuckError while the capture an earlier run of this boot could not kill is still there."""
-    if not STUCK.exists():
+    """CaptureStuckError while the capture of an earlier run of this boot is still there: that run could not kill it,
+    or was ended before it could (systemd kills what is left of the service before it starts it again, so one that
+    is still there cannot be killed)."""
+    if not CAPTURE.exists():
         return
-    pid = STUCK.read_text().strip()
+    pid = CAPTURE.read_text().strip()
     comm = PROC / pid / "comm"  # there for a zombie with a thread left in the kernel, as #26's was
     if comm.exists() and comm.read_text().strip() == "cam":
         raise CaptureStuckError(pid)
-    log(f"the probe capture (pid {pid}) that did not die when killed has gone since")
-    STUCK.unlink()
+    log(f"the probe capture of an earlier run (pid {pid}) has gone")
+    CAPTURE.unlink()
 
 
 def log(*args):
@@ -277,6 +278,7 @@ def lens_answers(camera):
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         except OSError as e:
             raise ProbeError(f"cannot run the probe capture: {e}") from e
+        write_atomic(CAPTURE, f"{capture.pid}\n")
         os.set_blocking(capture.stdout.fileno(), False)
         deadline = time.monotonic() + PROBE_SECONDS
         while time.monotonic() < deadline and not answered:
@@ -318,6 +320,7 @@ def lens_answers(camera):
                 except subprocess.TimeoutExpired:
                     # Before anything else that could fail or hang: nothing may lose this. i2c-dev stays loaded.
                     raise CaptureStuckError(capture.pid) from None
+            CAPTURE.unlink(missing_ok=True)
         if loaded_here:
             subprocess.run(["modprobe", "-r", "i2c-dev"], check=False, stdout=sys.stderr)
 
@@ -488,7 +491,6 @@ def main(argv=()):
                 return 0
             ready, verdict = decide(camera)
         except CaptureStuckError as e:
-            write_atomic(STUCK, f"{e.pid}\n")
             log(f"{e}: it holds the camera, and what opens the camera now may never return. "
                 "Power-cycle this Pi to free it")
             return EXIT_STUCK
