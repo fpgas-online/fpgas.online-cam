@@ -42,10 +42,10 @@ Google Chrome and tesseract (`CHROME=/path/to/chrome` if it is not
 `/usr/bin/google-chrome`), or from the docker image:
 
     node tests/measure-latency.mjs https://tinytapeout.fpgas.online/board/tt04/ \
-        --samples 5 --source-tz Europe/London
+        --samples 5 --source-tz UTC
 
-(41.9 s measured this way on 2026-08-30 before the fix.) `--source-tz` is the zone of the clock in the picture, i.e. the Pi's local
-zone (`date +%Z` on the Pi); the Pis and the viewer must both be NTP-synced.
+(41.9 s measured this way on 2026-08-30 before the fix.) `--source-tz` is the zone of the clock in the picture, which the picture
+names (UTC on the fleet); the Pis and the viewer must both be NTP-synced.
 Besides the OCR'd glass-to-glass figure it prints
 `newest_listed_fragment_age_s`, the structural part video.js can see: the
 age of the newest fragment in the playlist (`hls_fragment_naming system`

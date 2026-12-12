@@ -161,11 +161,13 @@ fi
 # clockoverlay shading subtracts shading-value from the luma under the clock,
 # so the default 80 leaves a light box on bright scenes (white bench, magenta
 # PCB) and OCR fails; 200 keeps the white digits at >= 11.9:1 even on white (#9).
+# %Z names the zone the Pi keeps (UTC on the fleet), so that a viewer anywhere
+# can tell what the time means (#20).
 # ${CAM_SRC} and ${venc} are deliberately unquoted: they are pipeline fragments.
 # shellcheck disable=SC2086
 ${GST_LAUNCH} ${CAM_SRC} ! \
     video/x-raw,${SIZE_CAPS}colorimetry=bt709,format=NV12,interlace-mode=progressive,framerate=${FPS}/1 ! \
-    clockoverlay shaded-background=true shading-value=200 !\
+    clockoverlay time-format="%H:%M:%S %Z" shaded-background=true shading-value=200 !\
     ${venc} !\
     video/x-h264,profile=high,level=\(string\)4.2 ! \
     h264parse ! \
