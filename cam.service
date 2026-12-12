@@ -16,4 +16,6 @@ RestartSec=1
 # 78 = gst-libcam.sh found no camera. Stay stopped: a CSI camera can only be
 # connected with the board off; other failures (e.g. the stream server
 # restarting) keep retrying.
-RestartPreventExitStatus=78
+# 79 = the camera is held by a process stuck in the kernel (#26): no restart
+# can free it, only a power cycle. The unit stays "failed".
+RestartPreventExitStatus=78 79

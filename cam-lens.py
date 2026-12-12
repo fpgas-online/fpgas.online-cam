@@ -30,7 +30,10 @@ Output: the tuning file's path on stdout when the lens is ready for autofocus, n
 else, the output of the tools it runs included, goes to stderr. Exit 0 for "ready" and for "fixed-focus"; exit 1
 when the camera could not be asked, or a lens chip answered and could not be set up: a camera that should
 focus and cannot is a fault, not a fixed-focus camera. A failed set-up is remembered for the boot too, so a
-restarting stream does not unbind and bind the camera drivers over and over.
+restarting stream does not unbind and bind the camera drivers over and over. Exit 3 when the capture of step 2
+would not die: it holds the camera, anything that opens the camera next hangs in the kernel, and only a power
+cycle ends that (fpgas-online/fpgas.online-cam issue #26). Step 2 is therefore not run at all where step 3 could
+not follow it (TESTED_RECEIVERS).
 
 All of this is volatile: nothing is written outside /run, and a reboot starts from the firmware's device tree.
 """
@@ -58,7 +61,8 @@ UNBOUND = RUN_DIR / "lens-unbound.json"  # what bind_lens has unbound and not ye
 
 # Camera receiver drivers the unbind and bind below have been run on (Pi 5, 5 Oct 2026). Unbinding any other
 # (unicam on a Pi 3 or 4) has never been tried, and a kernel fault there would cost the board its camera: a
-# lens behind another receiver is an error, the stream starts unfocused, and nothing is unbound.
+# camera behind another receiver is not asked about a lens (an error: it would stream unfocused if it had one),
+# and nothing is unbound.
 TESTED_RECEIVERS = ("rp1-cfe",)
 
 # Lens motor drivers a sensor overlay may describe, by device-tree compatible.
@@ -70,6 +74,7 @@ SILENCES_BEFORE_VERDICT = 4  # unanswered reads, 0.25 s apart, a streaming camer
 # What an I2C read of an address nobody acknowledges fails with. Any other error says nothing about a chip.
 NOBODY_THERE = (errno.ENXIO, errno.EREMOTEIO)
 TOOL_SECONDS = 30  # no tool run here takes longer; one that does is hung
+EXIT_STUCK = 3  # gst-libcam.sh fails the unit on it
 
 OVERLAY = """/dts-v1/;
 /plugin/;
@@ -92,6 +97,10 @@ OVERLAY = """/dts-v1/;
 
 class ProbeError(Exception):
     """The camera could not be powered and asked, so nothing is known about a lens."""
+
+
+class CaptureStuckError(Exception):
+    """The probe capture outlived SIGKILL: it is stuck in the kernel and holds the camera."""
 
 
 def log(*args):
@@ -207,12 +216,25 @@ def find_receiver(camera):
     return None
 
 
+def lens_receiver(camera):
+    """The bound receiver at the far end of the sensor's link, if bind_lens may unbind it; RuntimeError if not."""
+    receiver = find_receiver(camera)
+    if receiver is None or not (receiver / "driver").exists():
+        raise RuntimeError("cannot find the bound camera receiver at the far end of the sensor's CSI-2 link")
+    driver = (receiver / "driver").resolve().name
+    if driver not in TESTED_RECEIVERS:
+        raise RuntimeError(f"the camera receiver {receiver.name} is driven by {driver}; unbinding it has "
+                           f"not been tried (only {', '.join(TESTED_RECEIVERS)}), so the lens is left unbound")
+    return receiver
+
+
 def lens_answers(camera):
     """Does a chip answer at the lens motor's I2C address while the camera is powered?
 
     True as soon as it answers. False only for a camera that is streaming and whose address stays unacknowledged
     over several reads. ProbeError for everything else (no frames, the bus could not be opened, reads failing
     some other way): then nothing is known about the lens, and "fixed-focus" must not be remembered.
+    CaptureStuckError, whatever the lens said, when the capture survives its kill.
     """
     loaded_here = not (SYSFS / "module/i2c_dev").is_dir()
     if loaded_here:
@@ -229,6 +251,7 @@ def lens_answers(camera):
     # per frame; frames arriving is how we know the camera is powered.
     capture = dev = None
     answered, frames, silences, bus_error, tail = False, 0, 0, None, b""
+    stuck = False
     try:
         try:
             capture = subprocess.Popen(["cam", "-c1", f"--capture={PROBE_SECONDS * 30}"],
@@ -274,9 +297,11 @@ def lens_answers(camera):
                 try:
                     capture.communicate(timeout=5)
                 except subprocess.TimeoutExpired:
-                    log("the probe capture did not die when killed")
+                    stuck = True
         if loaded_here:
             subprocess.run(["modprobe", "-r", "i2c-dev"], check=False, stdout=sys.stderr)
+        if stuck:
+            raise CaptureStuckError(f"the probe capture (pid {capture.pid}) did not die when killed")
 
 
 def sysfs_write(path, text):
@@ -332,16 +357,10 @@ def recover():
 
 def bind_lens(camera):
     """Make the two device-tree changes of the overlay's `vcm` parameter and re-probe sensor and receiver."""
-    receiver = find_receiver(camera)
-    if receiver is None or not (receiver / "driver").exists():
-        raise RuntimeError("cannot find the bound camera receiver at the far end of the sensor's CSI-2 link")
+    receiver = lens_receiver(camera)
     text = overlay_text(camera)
     note = {"receiver": receiver.name, "receiver_driver": str((receiver / "driver").resolve()),
             "sensor": camera.device.name, "sensor_driver": str((camera.device / "driver").resolve())}
-    receiver_driver = pathlib.Path(note["receiver_driver"]).name
-    if receiver_driver not in TESTED_RECEIVERS:
-        raise RuntimeError(f"the camera receiver {receiver.name} is driven by {receiver_driver}; unbinding it has "
-                           f"not been tried (only {', '.join(TESTED_RECEIVERS)}), so the lens is left unbound")
     # From the first unbind to the last bind nothing may stop us: systemd's SIGTERM on a restart of the stream
     # service would otherwise leave the camera unbound for the rest of the boot.
     held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT, signal.SIGHUP})
@@ -408,6 +427,11 @@ def decide(camera):
         log(f"{name}: decided earlier in this boot: {verdict}")
         return (None if verdict == "fixed-focus" else False), None
     try:
+        lens_receiver(camera)  # before the capture: an answer that cannot be used is not worth one
+    except RuntimeError as e:
+        log(f"{name}: not asked about a lens: {e}")
+        return False, f"failed: {e}"
+    try:
         if not lens_answers(camera):
             log(f"{name}: no chip answers at {camera.lens_addr:#04x} while the camera is streaming: fixed-focus camera")
             return None, "fixed-focus"
@@ -442,7 +466,12 @@ def main(argv=()):
         if camera is None:
             log("no bound sensor with a lens motor node in the device tree: nothing to do")
             return 0
-        ready, verdict = decide(camera)
+        try:
+            ready, verdict = decide(camera)
+        except CaptureStuckError as e:
+            log(f"{e}: it holds the camera, and nothing that opens the camera now would return. "
+                "Only a power cycle of this Pi frees it")
+            return EXIT_STUCK
         if verdict:
             write_atomic(VERDICT, verdict + "\n")
         if ready is None:
