@@ -470,9 +470,18 @@ def test_probe_bus_that_cannot_be_opened_is_not_a_fixed_focus_camera(probe, pi):
         probe(opens=[probe.errno.EACCES] * 1000)
 
 
-def test_probe_capture_that_only_dies_when_killed_keeps_its_answer(probe):
+def test_probe_capture_that_only_dies_when_killed_keeps_its_answer(probe, pi):
     assert probe(reads=(True,), survives=("TERM",)) is True
-    assert probe.signals == ["TERM", "KILL"]
+    assert probe.signals == ["TERM", "KILL"] and not pi.CAPTURE.exists()
+
+
+def test_probe_capture_is_noted_while_it_runs(probe, pi, monkeypatch):
+    """A restart of the service during the probe ends the helper without its clean-up; the note is there already."""
+    seen = []
+    real = pi.write_atomic
+    monkeypatch.setattr(pi, "write_atomic", lambda path, text: (seen.append(list(probe.signals)), real(path, text)))
+    assert probe(reads=(True,)) is True
+    assert seen == [[]] and not pi.CAPTURE.exists()  # written before any signal, gone with the capture
 
 
 @pytest.mark.parametrize("reads", [(True,), ("EREMOTEIO",), ("EIO",)], ids=["answers", "silent", "could not ask"])
@@ -486,6 +495,7 @@ def test_probe_capture_that_survives_its_kill_is_fatal_whatever_the_lens_said(pr
     with pytest.raises(pi.CaptureStuckError, match="pid 703"):
         probe(reads=reads, survives=("TERM", "KILL"))
     assert tools == [["modprobe", "i2c-dev"]]
+    assert pi.CAPTURE.read_text() == "703\n"  # for the next run: there is nothing left to write when it is stuck
 
 
 def test_stuck_capture_has_its_own_exit_code_for_as_long_as_it_is_there(pi, steps, monkeypatch, capsys):
@@ -496,6 +506,7 @@ def test_stuck_capture_has_its_own_exit_code_for_as_long_as_it_is_there(pi, step
 
     def stuck(camera):
         asked.append(camera)
+        pi.CAPTURE.write_text("703\n")  # as lens_answers leaves it
         raise pi.CaptureStuckError(703)
 
     monkeypatch.setattr(pi, "lens_answers", stuck)
@@ -508,8 +519,8 @@ def test_stuck_capture_has_its_own_exit_code_for_as_long_as_it_is_there(pi, step
     assert len(asked) == 1 and steps == [] and not pi.VERDICT.exists()
     (pi.PROC / "703/comm").write_text("bash\n")  # it went after all, and its pid is another program's now
     monkeypatch.setattr(pi, "lens_answers", lambda camera: False)
-    assert pi.main() == 0 and not pi.STUCK.exists()
-    assert "has gone since" in capsys.readouterr().err
+    assert pi.main() == 0 and not pi.CAPTURE.exists()
+    assert "(pid 703) has gone" in capsys.readouterr().err
 
 
 def test_probe_waits_for_the_bus_node_to_appear(probe):
