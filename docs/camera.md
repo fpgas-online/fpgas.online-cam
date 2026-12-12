@@ -25,6 +25,11 @@ On a Pi 5 with a CSI camera it first asks whether the camera has a lens motor, w
 ([Lens motor](../README.md#lens-motor-autofocus-cameras)). If that capture hangs in the kernel and cannot be
 killed, the script exits with status 79 and the unit is not restarted either: power-cycle the Pi.
 
+`active` means that the gateway gets video: the unit is `activating` until the stream server has acknowledged the
+first of it, about 20 seconds in all. `systemctl restart fpgas-cam` waits for that too. If it takes more than 180
+seconds, or the video stops for a minute, systemd ends the unit and starts it again. If something of the old run
+cannot be ended, the new one stops with status 79.
+
 Any other failure (the stream server restarting, say) is retried every second.
 
 ## On the gateway
@@ -52,5 +57,6 @@ main 4e75e21, read 2026-10-07). The WebRTC path above is separate.
 
 ## Which Pis have a camera
 
-No list is kept per Pi. On a Pi, `systemctl status fpgas-cam` says: running; failed with status 78 where there
+No list is kept per Pi. On a Pi, `systemctl status fpgas-cam` says: active, the gateway gets
+video; activating, it does not yet; failed with status 78 where there
 is no camera; or failed with status 79 where there is one that a stuck process holds.

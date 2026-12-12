@@ -22,9 +22,11 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -55,6 +57,21 @@ def wait_for(what: str, fn, timeout: float, interval: float = 0.5):
 def http_get(path: str) -> str:
     with urllib.request.urlopen(HTTP + path, timeout=5) as r:
         return r.read().decode()
+
+
+def systemd_stand_in(path: Path) -> list[str]:
+    """A NOTIFY_SOCKET: returns the list that everything the script tells systemd is added to."""
+    told: list[str] = []
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    sock.bind(str(path))
+
+    def listen():
+        while True:
+            # recv() drops systemd-notify's barrier descriptor, which is what it waits for
+            told.extend(sock.recv(4096).decode().splitlines())
+
+    threading.Thread(target=listen, daemon=True).start()
+    return told
 
 
 def url_get(url: str) -> str:
@@ -110,13 +127,24 @@ def main() -> int:
                    # capsfilter as an element: gst-launch grammar does not allow
                    # "caps ! caps" and the script adds its own caps after CAM_SRC.
                    CAM_SRC="videotestsrc is-live=true pattern=ball ! capsfilter caps=video/x-raw,width=1280,height=720",
-                   RTMP_DEST=RTMP, FPS=str(args.fps), GOP=str(args.gop or args.fps))
+                   RTMP_DEST=RTMP, FPS=str(args.fps), GOP=str(args.gop or args.fps),
+                   NOTIFY_SOCKET=str(prefix / "notify"), READY_SECS="1", WATCH_SECS="1",
+                   # no control group of its own here, as a systemd unit has: an empty one
+                   CGROUP_FS=str(prefix / "cgroup"))
+        group = Path("/proc/self/cgroup").read_text().splitlines()[0].split(":", 2)[2]
+        (prefix / "cgroup" / group.lstrip("/")).mkdir(parents=True)
+        (prefix / "cgroup" / group.lstrip("/") / "cgroup.procs").touch()
+        told = systemd_stand_in(prefix / "notify")
         cam = subprocess.Popen(["bash", "-x", str(REPO / "gst-libcam.sh")], env=env,  # -x as the shebang has
                                stdout=(prefix / "cam.out").open("w"), stderr=subprocess.STDOUT)
         procs.append(cam)
         # Playlist appears once the first fragment closes; needs >= 3 entries for VHS to play live.
         wait_for("HLS playlist with 3 fragments",
                  lambda: cam.poll() is None and http_get("/live/test.m3u8").count("#EXTINF") >= 3, 60)
+        # cam.service is Type=notify with a watchdog: the script has to see its own stream arrive (ss on the real
+        # connection) and go on seeing it
+        wait_for("READY=1 to systemd", lambda: "READY=1" in told, 30)
+        wait_for("three WATCHDOG=1 to systemd", lambda: told.count("WATCHDOG=1") >= 3, 30)
         m3u8 = http_get("/live/test.m3u8")
         print("[e2e] playlist:\n" + m3u8, flush=True)
         with urllib.request.urlopen(HTTP + "/live/test.m3u8", timeout=5) as r:

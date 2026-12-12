@@ -17,7 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         gstreamer1.0-x \
         fonts-dejavu-core \
         tesseract-ocr tesseract-ocr-eng \
-        nodejs npm python3 curl jq ca-certificates procps \
+        nodejs npm python3 curl jq ca-certificates procps iproute2 systemd \
     && rm -rf /var/lib/apt/lists/*
 
 # mediamtx for the WebRTC/WHEP leg + its zero-dependency WHEP reader.

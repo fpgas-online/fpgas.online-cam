@@ -6,8 +6,10 @@ the pipeline it would launch is printed instead of run:
     uv run --no-project --with pytest pytest tests/test_source_select.py
 """
 
+import os
 import pathlib
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -271,3 +273,83 @@ def test_no_note_no_recovery_call(board, tmp_path):
     r = board(CAM_LENS=helper, CAM_LENS_NOTE=str(tmp_path / "no-note.json"))
     assert r.returncode == 0, r.stderr
     assert (tmp_path / "lens-args").read_text() == "args:\n"
+
+
+# --- the unit is ready when video leaves the Pi, and is watched from then on (#26) -----------------------------------
+
+@pytest.fixture
+def watched(board, tmp_path):
+    """Run the script as systemd does (NOTIFY_SOCKET set) for two seconds, with `ss` reporting the given acknowledged
+    bytes, one reading a call, the last one repeated; returns what it told systemd, in order."""
+    stub = tmp_path / "bin-hw"
+    stub.mkdir()
+
+    def run(readings, lost=0, left=(), **env):
+        """lost: how many messages to systemd fail. left: pids in the unit's control group besides the script's."""
+        group = tmp_path / "cgroup" / Path("/proc/self/cgroup").read_text().splitlines()[0].split(":", 2)[2].lstrip("/")
+        group.mkdir(parents=True, exist_ok=True)
+        (group / "cgroup.procs").write_text("".join(f"{p}\n" for p in left))
+        told, calls = tmp_path / "told", tmp_path / "ss-args"
+        told.write_text("")
+        queue = tmp_path / "readings"
+        queue.write_text("".join(f"{r}\n" for r in readings))
+        pid = tmp_path / "pid"
+        for name, body in (
+                # first a busier connection of another program to the same port, which must not count
+                ("ss", f'echo "$*" >> {calls}\n'
+                       'echo \'0 0 10.21.2.33:40000 10.21.0.1:1935 users:(("visitor",pid=1,fd=3))\'\n'
+                       'echo " cubic bytes_sent:5 bytes_acked:777777777 bytes_received:1"\n'
+                       f'[ -e {pid} ] || exit 0\nn=$(head -1 {queue})\n'
+                       f'[ "$(wc -l < {queue})" -gt 1 ] && sed -i 1d {queue}\n'
+                       f'echo "0 0 10.21.2.33:41000 10.21.0.1:1935 users:((gst,pid=$(cat {pid}),fd=9))"\n'
+                       '[ "$n" = none ] || echo " cubic bytes_sent:999999999 bytes_acked:$n bytes_received:3500"\n'),
+                ("systemd-notify", f'echo "$*" >> {told}\n'
+                                   f'[ "$(wc -l < {told})" -gt {lost} ]\n'),
+                ("stream", f"echo $$ > {pid}.new; mv {pid}.new {pid}; exec sleep 2\n")):
+            (stub / name).write_text("#!/bin/sh\n" + body)
+            (stub / name).chmod(0o755)
+        r = board(**{"CAM_SRC": "videotestsrc", "GST_LAUNCH": str(stub / "stream"), "WATCH_SECS": "0.05",
+                     "READY_SECS": "0.05", "CGROUP_FS": str(tmp_path / "cgroup"), "NOTIFY_SOCKET": "/run/none", **env})
+        if left:
+            return r
+        assert r.returncode == 0, r.stderr
+        return told.read_text().splitlines(), calls.read_text() if calls.exists() else ""
+    return run
+
+
+def test_the_unit_is_ready_only_once_video_is_acknowledged(watched):
+    told, asked = watched([0, 3500, 3500, 60000, 70000, 80000])
+    assert told[0].startswith("--ready") and told[1:] == ["WATCHDOG=1"] * 2  # 70000, 80000, then nothing more came
+    assert "dport = :1935" in asked
+
+
+@pytest.mark.parametrize("readings", [["none"], [0], [3500]], ids=["no connection", "nothing sent", "handshake only"])
+def test_a_pipeline_that_sends_no_video_never_makes_the_unit_ready(watched, readings):
+    assert watched(readings)[0] == []
+
+
+def test_a_ready_that_did_not_get_through_is_said_again(watched):
+    told, _ = watched([60000], lost=2)
+    assert len(told) == 3 and all(t.startswith("--ready") for t in told)
+
+
+def test_a_process_of_an_earlier_run_that_systemd_could_not_end_fails_the_unit(watched):
+    """#26: a stuck gst-plugin-scanner; a new run would hang behind it and leave one more, every nine minutes."""
+    r = watched([60000], left=[os.getpid()])
+    assert r.returncode == CAMERA_STUCK and f"({os.getpid()})" in r.stderr and "Power-cycle" in r.stderr
+    assert "gst-inspect" not in r.stderr and r.stdout == ""
+
+
+def test_the_port_watched_is_the_one_published_to(watched):
+    assert "dport = :11935" in watched([60000], RTMP_DEST="rtmp://127.0.0.1:11935/pib/test")[1]
+    assert "dport = :1935" in watched([60000], RTMP_DEST="rtmp://[fd00::1]/pib/a:99")[1].splitlines()[-1]
+
+
+def test_nothing_is_watched_when_systemd_did_not_start_the_script(watched):
+    told, asked = watched([60000, 70000], NOTIFY_SOCKET="")
+    assert told == [] and asked == ""
+
+
+def test_the_unit_takes_the_scripts_word_for_ready_and_alive():
+    unit = (SCRIPT.parent / "cam.service").read_text().splitlines()
+    assert {"Type=notify", "NotifyAccess=all", "TimeoutStartSec=180", "WatchdogSec=60"} <= set(unit)
