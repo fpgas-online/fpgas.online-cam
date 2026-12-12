@@ -47,10 +47,10 @@ def pi(tmp_path, monkeypatch):
     platform = sys_root / "bus/platform/devices"
     (platform / "1f00110000.csi").mkdir(parents=True)
     (platform / "1f00110000.csi/of_node").symlink_to(receiver)
-    (platform / "1f00110000.csi/driver").mkdir()
     (platform / "1f00088000.i2c").mkdir()
     (platform / "1f00088000.i2c/of_node").symlink_to(base / I2C)
     (sys_root / "bus/platform/drivers/rp1-cfe/1f00110000.csi").mkdir(parents=True)
+    (platform / "1f00110000.csi/driver").symlink_to(sys_root / "bus/platform/drivers/rp1-cfe")
 
     stock = tmp_path / "ipa/pisp"
     stock.mkdir(parents=True)
@@ -61,6 +61,7 @@ def pi(tmp_path, monkeypatch):
     monkeypatch.setenv("FPGAS_CAM_AF_DIR", str(AF_DIR))
     monkeypatch.setenv("FPGAS_CAM_TUNING_DIR", str(tmp_path / "ipa"))
     monkeypatch.setenv("FPGAS_CAM_RUN_DIR", str(tmp_path / "run"))
+    monkeypatch.setenv("FPGAS_CAM_PROC", str(tmp_path / "proc"))
     spec = importlib.util.spec_from_file_location("cam_lens", SOURCE)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -207,8 +208,9 @@ def steps(pi, monkeypatch):
         d = pi.sys_root / "bus" / bus / "drivers" / driver
         (d / name).mkdir(parents=True, exist_ok=True)
         link = pi.sys_root / "bus" / bus / "devices" / name / "driver"
-        link.rmdir()
-        link.symlink_to(d)
+        if not link.is_symlink():
+            link.rmdir()
+            link.symlink_to(d)
     done.write, done.run = write, run
     return done
 
@@ -251,16 +253,33 @@ def test_failed_sensor_unbind_binds_the_receiver_again(pi, steps):
     assert steps == RECEIVER_FIRST + ["rp1-cfe/bind 1f00110000.csi"]  # the sensor never left its driver
 
 
-def test_nothing_is_unbound_behind_a_receiver_that_was_never_tried(pi, steps):
-    pi.lens()
+def behind_unicam(pi):
+    """The receiver of a Pi 3 or 4."""
     unicam = pi.sys_root / "bus/platform/drivers/unicam"
     (unicam / "1f00110000.csi").mkdir(parents=True)
     link = pi.sys_root / "bus/platform/devices/1f00110000.csi/driver"
     link.unlink()
     link.symlink_to(unicam)
+
+
+def test_nothing_is_unbound_behind_a_receiver_that_was_never_tried(pi, steps):
+    pi.lens()
+    behind_unicam(pi)
     with pytest.raises(RuntimeError, match="driven by unicam; unbinding it has not been tried"):
         pi.bind_lens(pi.find_camera())
     assert steps == [] and not pi.UNBOUND.exists()
+
+
+def test_no_capture_is_run_where_its_answer_could_not_be_used(pi, monkeypatch, capsys):
+    """Pi 3 and Pi 4 (unicam): the lens is never bound there, and the probe capture can hang and take the camera with
+    it for the rest of the boot (#26)."""
+    pi.lens()
+    behind_unicam(pi)
+    monkeypatch.setattr(pi, "lens_answers", lambda camera: pytest.fail("must not run the probe capture"))
+    assert pi.main() == 1
+    out = capsys.readouterr()
+    assert out.out == "" and "not asked about a lens" in out.err and "driven by unicam" in out.err
+    assert pi.main() == 1 and "decided earlier in this boot" in capsys.readouterr().err
 
 
 def test_nothing_is_unbound_without_a_receiver_or_a_phandle(pi, steps):
@@ -364,9 +383,9 @@ def probe(pi, monkeypatch):
     (pi.sys_root / "module/i2c_dev").mkdir(parents=True)  # already loaded: no modprobe
     pi.lens()
 
-    def ask(frames=2, reads=(errno.EREMOTEIO,), opens=(), exits=None):
+    def ask(frames=2, reads=(errno.EREMOTEIO,), opens=(), exits=None, survives=()):
         clock, reads_left, opens_left = [0.0], list(reads), list(opens)
-        ask.read_count = 0
+        ask.read_count, ask.signals = 0, []
 
         class Out:
             def fileno(self):
@@ -377,14 +396,21 @@ def probe(pi, monkeypatch):
 
         class Capture:
             stdout = Out()
+            pid = 703
 
             def poll(self):
                 return exits
 
             def terminate(self):
                 ask.terminated = True
+                ask.signals.append("TERM")
+
+            def kill(self):
+                ask.signals.append("KILL")
 
             def communicate(self, timeout=None):
+                if ask.signals[-1] in survives:
+                    raise pi.subprocess.TimeoutExpired("cam", timeout)
                 return b"", None
 
         def os_open(path, flags):
@@ -442,6 +468,59 @@ def test_probe_bus_errors_are_not_a_fixed_focus_camera(probe, pi, error):
 def test_probe_bus_that_cannot_be_opened_is_not_a_fixed_focus_camera(probe, pi):
     with pytest.raises(pi.ProbeError, match="open failed"):
         probe(opens=[probe.errno.EACCES] * 1000)
+
+
+def test_probe_capture_that_only_dies_when_killed_keeps_its_answer(probe, pi):
+    assert probe(reads=(True,), survives=("TERM",)) is True
+    assert probe.signals == ["TERM", "KILL"] and not pi.CAPTURE.exists()
+
+
+def test_probe_capture_is_noted_while_it_runs(probe, pi, monkeypatch):
+    """A restart of the service during the probe ends the helper without its clean-up; the note is there already."""
+    seen = []
+    real = pi.write_atomic
+    monkeypatch.setattr(pi, "write_atomic", lambda path, text: (seen.append(list(probe.signals)), real(path, text)))
+    assert probe(reads=(True,)) is True
+    assert seen == [[]] and not pi.CAPTURE.exists()  # written before any signal, gone with the capture
+
+
+@pytest.mark.parametrize("reads", [(True,), ("EREMOTEIO",), ("EIO",)], ids=["answers", "silent", "could not ask"])
+def test_probe_capture_that_survives_its_kill_is_fatal_whatever_the_lens_said(probe, pi, monkeypatch, reads):
+    """#26: it holds the camera in the kernel, and whatever opens the camera next hangs there too."""
+    reads = tuple(r if r is True else getattr(probe.errno, r) for r in reads)
+    (pi.sys_root / "module/i2c_dev").rmdir()  # the probe loads i2c-dev itself, and would unload it at the end
+    tools = []
+    monkeypatch.setattr(pi, "run", tools.append)
+    monkeypatch.setattr(pi.subprocess, "run", lambda *a, **k: pytest.fail("nothing may run before the error is raised"))
+    with pytest.raises(pi.CaptureStuckError, match="pid 703"):
+        probe(reads=reads, survives=("TERM", "KILL"))
+    assert tools == [["modprobe", "i2c-dev"]]
+    assert pi.CAPTURE.read_text() == "703\n"  # for the next run: there is nothing left to write when it is stuck
+
+
+def test_stuck_capture_has_its_own_exit_code_for_as_long_as_it_is_there(pi, steps, monkeypatch, capsys):
+    """A restart of the service by hand must not run a second capture: it could fail fast, and the script would go on
+    to open the camera and hang there (#26 again)."""
+    pi.lens()
+    asked = []
+
+    def stuck(camera):
+        asked.append(camera)
+        pi.CAPTURE.write_text("703\n")  # as lens_answers leaves it
+        raise pi.CaptureStuckError(703)
+
+    monkeypatch.setattr(pi, "lens_answers", stuck)
+    (pi.PROC / "703").mkdir(parents=True)
+    (pi.PROC / "703/comm").write_text("cam\n")
+    for argv in ((), (), ("--recover",)):
+        assert pi.main(argv) == pi.EXIT_STUCK == 3
+        out = capsys.readouterr()
+        assert out.out == "" and "did not die when killed" in out.err and "Power-cycle" in out.err
+    assert len(asked) == 1 and steps == [] and not pi.VERDICT.exists()
+    (pi.PROC / "703/comm").write_text("bash\n")  # it went after all, and its pid is another program's now
+    monkeypatch.setattr(pi, "lens_answers", lambda camera: False)
+    assert pi.main() == 0 and not pi.CAPTURE.exists()
+    assert "(pid 703) has gone" in capsys.readouterr().err
 
 
 def test_probe_waits_for_the_bus_node_to_appear(probe):

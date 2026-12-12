@@ -12,7 +12,7 @@ import subprocess
 import pytest
 
 SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "gst-libcam.sh"
-NO_CAMERA = 78  # cam.service: RestartPreventExitStatus=78
+NO_CAMERA, CAMERA_STUCK = 78, 79  # cam.service: RestartPreventExitStatus=78 79
 
 
 @pytest.fixture
@@ -199,6 +199,20 @@ def test_lens_that_cannot_be_set_up_is_reported_and_the_stream_still_starts(boar
     assert r.returncode == 0, r.stderr
     assert r.stdout.split()[0] == "libcamerasrc" and "af-mode=continuous" not in r.stdout.split()
     assert "failed (exit 1, see above): streaming without autofocus" in r.stderr
+
+
+def test_camera_held_by_a_stuck_probe_fails_the_unit_before_anything_opens_it(board, tmp_path):
+    """#26: fpgas-cam stayed "active" for days with no stream: the step after the probe hung on the camera."""
+    board.node("v4l-subdev0", "ov5647 10-0036")
+    r = board(encoder="hw", CAM_LENS=lens_helper(tmp_path, "exit 3"))  # GST_LAUNCH=echo: a pipeline would be on stdout
+    assert r.returncode == CAMERA_STUCK, r.stderr
+    assert "gst-inspect" not in r.stderr and r.stdout == ""  # -x: every command the script runs is on stderr
+    assert "Power-cycle" in r.stderr
+
+
+def test_the_unit_is_not_restarted_for_either_exit_code_that_a_restart_cannot_help():
+    unit = (SCRIPT.parent / "cam.service").read_text().splitlines()
+    assert f"RestartPreventExitStatus={NO_CAMERA} {CAMERA_STUCK}" in unit
 
 
 def test_usb_grabber_and_cam_src_override_never_ask_about_a_lens(board, tmp_path):

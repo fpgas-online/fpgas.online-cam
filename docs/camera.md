@@ -12,7 +12,7 @@ feed.** From this repository's [`gst-libcam.sh`](../gst-libcam.sh) and [`cam.ser
 1. finds a camera: a CSI camera through libcamera first, else a USB (UVC) capture device, such as the HDMI
    grabbers on the NeTV2 hosts;
 2. if it finds neither after a few tries, exits with status 78. The unit does not restart on 78
-   (`RestartPreventExitStatus=78`): a CSI camera can only be connected with the board off. After plugging in a
+   (`RestartPreventExitStatus`): a CSI camera can only be connected with the board off. After plugging in a
    USB grabber: `sudo systemctl restart fpgas-cam`;
 3. encodes H.264 at 6 frames per second (`FPS`, default 6), with the hardware encoder (`v4l2h264enc`) where
    there is one and `x264enc` where there is not (a Pi 5), with one keyframe per second, and a clock
@@ -20,6 +20,10 @@ feed.** From this repository's [`gst-libcam.sh`](../gst-libcam.sh) and [`cam.ser
 4. publishes to `rtmp://<the Pi's default gateway>/pib/<the Pi's short name>`. The gateway is read from the
    route table (`ip -json route show default`, parsed with `jq`), not from a setting; `RTMP_DEST` in the
    environment replaces the whole URL (`gst-libcam.sh` lines 15 and 66-84, read 2026-10-07).
+
+On a Pi 5 with a CSI camera it first asks whether the camera has a lens motor, with a short capture
+([Lens motor](../README.md#lens-motor-autofocus-cameras)). If that capture hangs in the kernel and cannot be
+killed, the script exits with status 79 and the unit is not restarted either: power-cycle the Pi.
 
 Any other failure (the stream server restarting, say) is retried every second.
 
@@ -48,5 +52,5 @@ main 4e75e21, read 2026-10-07). The WebRTC path above is separate.
 
 ## Which Pis have a camera
 
-No list is kept per Pi. On a Pi, `systemctl status fpgas-cam` says: running, or stopped with status 78 where
-there is no camera.
+No list is kept per Pi. On a Pi, `systemctl status fpgas-cam` says: running; failed with status 78 where there
+is no camera; or failed with status 79 where there is one that a stuck process holds.

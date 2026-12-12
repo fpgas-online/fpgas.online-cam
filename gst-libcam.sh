@@ -98,7 +98,16 @@ if [ -z "${CAM_SRC:-}" ]; then
                 echo "${CAM_LENS} printed '${tuning}', which is not a file: streaming with the stock tuning, unfocused" >&2
             fi
         else
-            echo "${CAM_LENS} failed (exit $?, see above): streaming without autofocus" >&2
+            lens_status=$?
+            # 3: its capture is stuck in the kernel and holds the camera. The
+            # next step (gst-inspect) would hang there too, and the unit would
+            # stay "active" with no stream (#26): fail it here instead.
+            if [ "${lens_status}" -eq 3 ]; then
+                echo "the camera is held by a process that cannot be killed: giving up (exit 79, not restarted)." >&2
+                echo "Power-cycle this Pi to free the camera" >&2
+                exit 79
+            fi
+            echo "${CAM_LENS} failed (exit ${lens_status}, see above): streaming without autofocus" >&2
         fi
     fi
 fi

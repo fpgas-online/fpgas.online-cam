@@ -25,7 +25,8 @@ itself at every start, on the Pi, and keeps no per-board focus setting anywhere:
 1. `gst-libcam.sh` finds a CSI camera and runs `fpgas-cam-lens`.
 2. `fpgas-cam-lens` looks in the device tree for a lens motor node beside the bound sensor. The firmware's
    `ov5647` overlay always describes one (`ad5398@c`), disabled. It then asks the chip itself: a short capture
-   powers the camera (the chip is silent without it) and the lens address is read over I2C.
+   powers the camera (the chip is silent without it) and the lens address is read over I2C. It asks only where
+   step 4 can follow, behind an `rp1-cfe` receiver (Pi 5).
 3. The address stays unacknowledged over several reads while the camera is delivering frames: a fixed-focus
    camera. Nothing is bound or changed, the answer is remembered in `/run/fpgas-cam/` for this boot, and the
    stream starts as it always did. The cost is the probe itself, once per boot: a few seconds before the first
@@ -82,13 +83,19 @@ the light went off.
 
 Things that are deliberate:
 
+- **A capture that cannot be killed fails the service.** The capture of step 2 can hang in the kernel. It then
+  holds the camera, and the next program that opens the camera can hang as well: `fpgas-cam` stayed `active`
+  with no stream, for 82 minutes on one host and four days on another, until a power cycle (issue #26, both
+  with a unicam receiver). `fpgas-cam-lens` now exits 3 and `gst-libcam.sh` exits 79. systemd does not restart the
+  unit; it is `deactivating` for about six minutes while systemd tries to end the stuck process, then `failed`.
+  A restart by hand ends the same way for as long as that process is there. Power-cycle the Pi.
 - **The receiver is unbound together with the sensor.** Re-probing only the sensor while `rp1-cfe` stays bound
   makes the receiver register its video devices a second time; the kernel oopses in `cfe_async_complete` and
   the Pi then hangs in shutdown until it is power-cycled. Never do that.
 - **A lens that answers but cannot be set up is an error**, and so is a camera that could not be asked
   (`fpgas-cam-lens` exits 1 and says why); the stream still starts, unfocused, and says so in the journal. A
   failed set-up is remembered for the boot, so a restarting stream does not unbind and bind the camera drivers
-  again and again. A fixed-focus camera is not an error.
+  again and again. A camera found to be fixed-focus is not an error.
 - **The unbind-to-bind step cannot be cut short.** Termination signals are held off while the receiver and the
   sensor are unbound, what was unbound is noted in `/run/fpgas-cam/` first, and a later run that finds the note
   binds both again before doing anything else. A run that was killed outright leaves no sensor to find, so
@@ -98,10 +105,10 @@ Things that are deliberate:
 A board with two CSI cameras is not handled: the helper takes the first sensor with a lens node, libcamera
 streams its own first camera, and they need not be the same. No fleet board has two.
 
-Pi 3 and Pi 4 hosts (unicam receiver, VC4 tuning): a fixed-focus camera there is found to be one and left as it
-was. A lens that answers behind any receiver other than `rp1-cfe` is an error: unbinding unicam has never been
-tried, so the helper says so, unbinds nothing, and the stream starts unfocused (`TESTED_RECEIVERS` in
-`cam-lens.py`).
+Pi 3 and Pi 4 hosts (unicam receiver, VC4 tuning) are not asked about a lens: unbinding unicam has never been
+tried, so an answer could not be used, and the capture that asks has hung there (issue #26). The helper says so
+and exits 1, unbinds nothing, and the stream starts without autofocus, fixed-focus camera or not
+(`TESTED_RECEIVERS` in `cam-lens.py`).
 
 ## Packaging
 
