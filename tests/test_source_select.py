@@ -6,8 +6,10 @@ the pipeline it would launch is printed instead of run:
     uv run --no-project --with pytest pytest tests/test_source_select.py
 """
 
+import os
 import pathlib
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -268,27 +270,39 @@ def test_no_note_no_recovery_call(board, tmp_path):
 
 @pytest.fixture
 def watched(board, tmp_path):
-    """Run the script as systemd does (NOTIFY_SOCKET set) for a second, with `ss` reporting the given acknowledged
+    """Run the script as systemd does (NOTIFY_SOCKET set) for two seconds, with `ss` reporting the given acknowledged
     bytes, one reading a call, the last one repeated; returns what it told systemd, in order."""
     stub = tmp_path / "bin-hw"
     stub.mkdir()
 
-    def run(readings, **env):
+    def run(readings, lost=0, left=(), **env):
+        """lost: how many messages to systemd fail. left: pids in the unit's control group besides the script's."""
+        group = tmp_path / "cgroup" / Path("/proc/self/cgroup").read_text().splitlines()[0].split(":", 2)[2].lstrip("/")
+        group.mkdir(parents=True, exist_ok=True)
+        (group / "cgroup.procs").write_text("".join(f"{p}\n" for p in left))
         told, calls = tmp_path / "told", tmp_path / "ss-args"
         told.write_text("")
         queue = tmp_path / "readings"
         queue.write_text("".join(f"{r}\n" for r in readings))
+        pid = tmp_path / "pid"
         for name, body in (
-                ("ss", f'echo "$*" >> {calls}\nn=$(head -1 {queue})\n'
+                # first a busier connection of another program to the same port, which must not count
+                ("ss", f'echo "$*" >> {calls}\n'
+                       'echo \'0 0 10.21.2.33:40000 10.21.0.1:1935 users:(("visitor",pid=1,fd=3))\'\n'
+                       'echo " cubic bytes_sent:5 bytes_acked:777777777 bytes_received:1"\n'
+                       f'[ -e {pid} ] || exit 0\nn=$(head -1 {queue})\n'
                        f'[ "$(wc -l < {queue})" -gt 1 ] && sed -i 1d {queue}\n'
-                       'echo "0 0 10.21.2.33:41000 10.21.0.1:1935"\n'
+                       f'echo "0 0 10.21.2.33:41000 10.21.0.1:1935 users:((gst,pid=$(cat {pid}),fd=9))"\n'
                        '[ "$n" = none ] || echo " cubic bytes_sent:999999999 bytes_acked:$n bytes_received:3500"\n'),
-                ("systemd-notify", f'echo "$*" >> {told}\n'),
-                ("stream", "exec sleep 1\n")):
+                ("systemd-notify", f'echo "$*" >> {told}\n'
+                                   f'[ "$(wc -l < {told})" -gt {lost} ]\n'),
+                ("stream", f"echo $$ > {pid}.new; mv {pid}.new {pid}; exec sleep 2\n")):
             (stub / name).write_text("#!/bin/sh\n" + body)
             (stub / name).chmod(0o755)
         r = board(**{"CAM_SRC": "videotestsrc", "GST_LAUNCH": str(stub / "stream"), "WATCH_SECS": "0.05",
-                     "NOTIFY_SOCKET": "/run/none", **env})
+                     "READY_SECS": "0.05", "CGROUP_FS": str(tmp_path / "cgroup"), "NOTIFY_SOCKET": "/run/none", **env})
+        if left:
+            return r
         assert r.returncode == 0, r.stderr
         return told.read_text().splitlines(), calls.read_text() if calls.exists() else ""
     return run
@@ -303,6 +317,18 @@ def test_the_unit_is_ready_only_once_video_is_acknowledged(watched):
 @pytest.mark.parametrize("readings", [["none"], [0], [3500]], ids=["no connection", "nothing sent", "handshake only"])
 def test_a_pipeline_that_sends_no_video_never_makes_the_unit_ready(watched, readings):
     assert watched(readings)[0] == []
+
+
+def test_a_ready_that_did_not_get_through_is_said_again(watched):
+    told, _ = watched([60000], lost=2)
+    assert len(told) == 3 and all(t.startswith("--ready") for t in told)
+
+
+def test_a_process_of_an_earlier_run_that_systemd_could_not_end_fails_the_unit(watched):
+    """#26: a stuck gst-plugin-scanner; a new run would hang behind it and leave one more, every nine minutes."""
+    r = watched([60000], left=[os.getpid()])
+    assert r.returncode == CAMERA_STUCK and f"({os.getpid()})" in r.stderr and "Power-cycle" in r.stderr
+    assert "gst-inspect" not in r.stderr and r.stdout == ""
 
 
 def test_the_port_watched_is_the_one_published_to(watched):

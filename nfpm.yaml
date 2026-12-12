@@ -6,8 +6,9 @@ maintainer: fpgas.online <apt@fpgas.online>
 description: Camera capture and GStreamer streaming for fpgas.online Pi boards
 license: Apache-2.0
 depends:
-  # gst-libcam.sh: ss tells it whether the stream server acknowledges video
+  # gst-libcam.sh: ss and pgrep tell it whether the stream server acknowledges video
   - iproute2
+  - procps
   - gstreamer1.0-tools
   - gstreamer1.0-plugins-base
   - gstreamer1.0-plugins-good

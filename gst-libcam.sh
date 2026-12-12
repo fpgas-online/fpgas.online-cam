@@ -43,6 +43,30 @@ CAM_LENS_NOTE=${CAM_LENS_NOTE:-/run/fpgas-cam/lens-unbound.json}
 CSI=
 if [ "${CAM_SRC:-}" = "libcamerasrc" ]; then CSI=1; fi
 
+# Under systemd, a process of an earlier run that is still in this unit's
+# control group could not be killed: systemd sends SIGKILL and waits before it
+# starts the unit again. It is stuck in the kernel, most likely on the camera,
+# and this run would get stuck behind it and leave one more (#26). Fail, where
+# "Restart" cannot repeat it. Read with builtins: a child would be in the list.
+CGROUP_FS=${CGROUP_FS:-/sys/fs/cgroup}
+if [ -n "${NOTIFY_SOCKET:-}" ]; then
+    IFS=: read -r _ _ cgroup < /proc/self/cgroup
+    mapfile -t procs < "${CGROUP_FS}${cgroup}/cgroup.procs"
+    stuck=
+    for pid in "${procs[@]}"; do
+        [ "${pid}" = "$$" ] && continue
+        # one that ended since the list was read is not stuck
+        [ -e "/proc/${pid}/comm" ] || continue
+        read -r name < "/proc/${pid}/comm"
+        stuck="${stuck} ${name}(${pid})"
+    done
+    if [ -n "${stuck}" ]; then
+        echo "processes of an earlier run cannot be killed:${stuck}. Giving up (exit 79, not restarted)." >&2
+        echo "Power-cycle this Pi to free the camera" >&2
+        exit 79
+    fi
+fi
+
 find_camera() {
     if grep -qsE ' [0-9]+-00[0-9a-f]{2}$' "${V4L_SYSFS}"/v4l-subdev*/name; then
         CAM_SRC=libcamerasrc
@@ -169,25 +193,38 @@ fi
 # handshake, and after that keep its watchdog quiet only while the count
 # grows. No stream in TimeoutStartSec, or none for WatchdogSec: systemd ends
 # the unit and starts it again.
-WATCH_SECS=${WATCH_SECS:-10}
+READY_SECS=${READY_SECS:-5}   # between looks until the unit is ready
+WATCH_SECS=${WATCH_SECS:-20}  # and after: three looks in WatchdogSec
 STREAM_BYTES=${STREAM_BYTES:-20000}
+
+# The bytes the stream server has acknowledged on the connection of a child of
+# this script, the pipeline: not on one that anything else on the Pi has to the
+# same port. ss prints a connection on one line, its counters on the next.
+stream_bytes() {
+    local pids
+    pids=$(pgrep -d '|' -P $$)
+    ss -tinpH state established "dport = :$1" | awk -v own="pid=(${pids})," '
+        /^[^ \t]/ { mine = ($0 ~ own) }
+        mine && match($0, /bytes_acked:[0-9]+/) { print substr($0, RSTART + 12, RLENGTH - 12); exit }'
+}
 
 watch_stream() {
     set +x  # or every look would fill the journal
-    local hostport=${RTMP_DEST#*://} port acked last=0 ready=
+    local hostport=${RTMP_DEST#*://} port acked last=0 ready='' pause=${READY_SECS}
     hostport=${hostport%%/*}
     port=${hostport##*:}
     case "${port}" in
         "${hostport}" | *[!0-9]*) port=1935 ;;  # no port given (an IPv6 address ends in "]")
     esac
-    while sleep "${WATCH_SECS}"; do
-        acked=$(ss -tinH state established "dport = :${port}" |
-            grep -oE 'bytes_acked:[0-9]+' | cut -d: -f2 | sort -n | tail -n 1)
+    while sleep "${pause}"; do
+        acked=$(stream_bytes "${port}")
         acked=${acked:-0}
         if [ -z "${ready}" ]; then
-            if [ "${acked}" -ge "${STREAM_BYTES}" ]; then
+            # said again at the next look if it did not get through
+            if [ "${acked}" -ge "${STREAM_BYTES}" ] &&
+                systemd-notify --ready --status="streaming to ${RTMP_DEST}"; then
                 ready=1
-                systemd-notify --ready --status="streaming to ${RTMP_DEST}"
+                pause=${WATCH_SECS}
             fi
         elif [ "${acked}" -gt "${last}" ]; then
             systemd-notify WATCHDOG=1

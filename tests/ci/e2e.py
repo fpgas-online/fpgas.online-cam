@@ -128,7 +128,12 @@ def main() -> int:
                    # "caps ! caps" and the script adds its own caps after CAM_SRC.
                    CAM_SRC="videotestsrc is-live=true pattern=ball ! capsfilter caps=video/x-raw,width=1280,height=720",
                    RTMP_DEST=RTMP, FPS=str(args.fps), GOP=str(args.gop or args.fps),
-                   NOTIFY_SOCKET=str(prefix / "notify"), WATCH_SECS="1")
+                   NOTIFY_SOCKET=str(prefix / "notify"), READY_SECS="1", WATCH_SECS="1",
+                   # no control group of its own here, as a systemd unit has: an empty one
+                   CGROUP_FS=str(prefix / "cgroup"))
+        group = Path("/proc/self/cgroup").read_text().splitlines()[0].split(":", 2)[2]
+        (prefix / "cgroup" / group.lstrip("/")).mkdir(parents=True)
+        (prefix / "cgroup" / group.lstrip("/") / "cgroup.procs").touch()
         told = systemd_stand_in(prefix / "notify")
         cam = subprocess.Popen(["bash", "-x", str(REPO / "gst-libcam.sh")], env=env,  # -x as the shebang has
                                stdout=(prefix / "cam.out").open("w"), stderr=subprocess.STDOUT)
