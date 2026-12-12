@@ -25,6 +25,10 @@ On a Pi 5 with a CSI camera it first asks whether the camera has a lens motor, w
 ([Lens motor](../README.md#lens-motor-autofocus-cameras)). If that capture hangs in the kernel and cannot be
 killed, the script exits with status 79 and the unit is not restarted either: power-cycle the Pi.
 
+`active` means that the gateway gets video: the unit is `activating` until the stream server has acknowledged the
+first of it. If that takes more than 180 seconds, or the video stops for a minute, systemd ends the unit and starts
+it again.
+
 Any other failure (the stream server restarting, say) is retried every second.
 
 ## On the gateway

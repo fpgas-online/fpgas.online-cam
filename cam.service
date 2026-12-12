@@ -10,6 +10,14 @@ Wants=network-online.target
 StartLimitInterval=0
 
 [Service]
+# Ready, and alive, is what gst-libcam.sh says: the stream server acknowledges
+# video from this Pi. Before that the unit is "activating". 180 s covers the
+# longest start that can still succeed: the wait for a camera (30 s), the lens
+# probe (25 s), its overlay tools at their time limit (65 s) and the pipeline.
+Type=notify
+NotifyAccess=all
+TimeoutStartSec=180
+WatchdogSec=60
 ExecStart=/usr/local/bin/fpgas-gst-libcam.sh
 Restart=always
 RestartSec=1

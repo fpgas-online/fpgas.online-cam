@@ -163,6 +163,45 @@ if [ -n "${WIDTH:-}" ]; then
     SIZE_CAPS="width=${WIDTH},height=${HEIGHT},"
 fi
 
+# "active" has to mean that the gateway gets video (#26: the unit was green
+# for days with no stream). cam.service is Type=notify: tell systemd the unit
+# is ready once the stream server has acknowledged more than the RTMP
+# handshake, and after that keep its watchdog quiet only while the count
+# grows. No stream in TimeoutStartSec, or none for WatchdogSec: systemd ends
+# the unit and starts it again.
+WATCH_SECS=${WATCH_SECS:-10}
+STREAM_BYTES=${STREAM_BYTES:-20000}
+
+watch_stream() {
+    set +x  # or every look would fill the journal
+    local hostport=${RTMP_DEST#*://} port acked last=0 ready=
+    hostport=${hostport%%/*}
+    port=${hostport##*:}
+    case "${port}" in
+        "${hostport}" | *[!0-9]*) port=1935 ;;  # no port given (an IPv6 address ends in "]")
+    esac
+    while sleep "${WATCH_SECS}"; do
+        acked=$(ss -tinH state established "dport = :${port}" |
+            grep -oE 'bytes_acked:[0-9]+' | cut -d: -f2 | sort -n | tail -n 1)
+        acked=${acked:-0}
+        if [ -z "${ready}" ]; then
+            if [ "${acked}" -ge "${STREAM_BYTES}" ]; then
+                ready=1
+                systemd-notify --ready --status="streaming to ${RTMP_DEST}"
+            fi
+        elif [ "${acked}" -gt "${last}" ]; then
+            systemd-notify WATCHDOG=1
+        fi
+        last=${acked}
+    done
+}
+
+if [ -n "${NOTIFY_SOCKET:-}" ]; then
+    watch_stream &
+    watcher=$!
+    trap 'kill "${watcher}"' EXIT  # it ends with this script, never after it
+fi
+
 # example of using encode bin to select encoder
 # gst-launch-1.0 videotestsrc ! video/x-raw,width=640,height=480 ! queue ! \
 #   encodebin ! h264parse ! qtmux ! filesink location=output.mp4

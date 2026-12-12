@@ -262,3 +262,59 @@ def test_no_note_no_recovery_call(board, tmp_path):
     r = board(CAM_LENS=helper, CAM_LENS_NOTE=str(tmp_path / "no-note.json"))
     assert r.returncode == 0, r.stderr
     assert (tmp_path / "lens-args").read_text() == "args:\n"
+
+
+# --- the unit is ready when video leaves the Pi, and is watched from then on (#26) -----------------------------------
+
+@pytest.fixture
+def watched(board, tmp_path):
+    """Run the script as systemd does (NOTIFY_SOCKET set) for a second, with `ss` reporting the given acknowledged
+    bytes, one reading a call, the last one repeated; returns what it told systemd, in order."""
+    stub = tmp_path / "bin-hw"
+    stub.mkdir()
+
+    def run(readings, **env):
+        told, calls = tmp_path / "told", tmp_path / "ss-args"
+        told.write_text("")
+        queue = tmp_path / "readings"
+        queue.write_text("".join(f"{r}\n" for r in readings))
+        for name, body in (
+                ("ss", f'echo "$*" >> {calls}\nn=$(head -1 {queue})\n'
+                       f'[ "$(wc -l < {queue})" -gt 1 ] && sed -i 1d {queue}\n'
+                       'echo "0 0 10.21.2.33:41000 10.21.0.1:1935"\n'
+                       '[ "$n" = none ] || echo " cubic bytes_sent:999999999 bytes_acked:$n bytes_received:3500"\n'),
+                ("systemd-notify", f'echo "$*" >> {told}\n'),
+                ("stream", "exec sleep 1\n")):
+            (stub / name).write_text("#!/bin/sh\n" + body)
+            (stub / name).chmod(0o755)
+        r = board(**{"CAM_SRC": "videotestsrc", "GST_LAUNCH": str(stub / "stream"), "WATCH_SECS": "0.05",
+                     "NOTIFY_SOCKET": "/run/none", **env})
+        assert r.returncode == 0, r.stderr
+        return told.read_text().splitlines(), calls.read_text() if calls.exists() else ""
+    return run
+
+
+def test_the_unit_is_ready_only_once_video_is_acknowledged(watched):
+    told, asked = watched([0, 3500, 3500, 60000, 70000, 80000])
+    assert told[0].startswith("--ready") and told[1:] == ["WATCHDOG=1"] * 2  # 70000, 80000, then nothing more came
+    assert "dport = :1935" in asked
+
+
+@pytest.mark.parametrize("readings", [["none"], [0], [3500]], ids=["no connection", "nothing sent", "handshake only"])
+def test_a_pipeline_that_sends_no_video_never_makes_the_unit_ready(watched, readings):
+    assert watched(readings)[0] == []
+
+
+def test_the_port_watched_is_the_one_published_to(watched):
+    assert "dport = :11935" in watched([60000], RTMP_DEST="rtmp://127.0.0.1:11935/pib/test")[1]
+    assert "dport = :1935" in watched([60000], RTMP_DEST="rtmp://[fd00::1]/pib/a:99")[1].splitlines()[-1]
+
+
+def test_nothing_is_watched_when_systemd_did_not_start_the_script(watched):
+    told, asked = watched([60000, 70000], NOTIFY_SOCKET="")
+    assert told == [] and asked == ""
+
+
+def test_the_unit_takes_the_scripts_word_for_ready_and_alive():
+    unit = (SCRIPT.parent / "cam.service").read_text().splitlines()
+    assert {"Type=notify", "NotifyAccess=all", "TimeoutStartSec=180", "WatchdogSec=60"} <= set(unit)
