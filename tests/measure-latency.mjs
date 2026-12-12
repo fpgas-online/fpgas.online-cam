@@ -13,7 +13,7 @@
 // chromium is a different codec/WebRTC configuration. Needs tesseract-ocr.
 //
 //   node tests/measure-latency.mjs URL [--samples N] [--max-latency S]
-//        [--source-tz Europe/London] [--video '#tt-video'] [--json out.json]
+//        [--source-tz UTC] [--video '#tt-video'] [--json out.json]
 //
 // HEADED=1 in the environment opens a real window (use xvfb-run on a server).
 //

@@ -18,10 +18,6 @@ depends:
   - raspi-utils-dt | libraspberrypi-bin
   - kmod
 contents:
-  - src: cam.sh
-    dst: /usr/local/bin/fpgas-cam.sh
-    file_info:
-      mode: 0755
   - src: gst-libcam.sh
     dst: /usr/local/bin/fpgas-gst-libcam.sh
     file_info:
