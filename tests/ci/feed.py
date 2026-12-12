@@ -135,6 +135,9 @@ def main() -> int:
         feed = start_feed(prefix)
         procs.append(feed)
         wait_for("port 4444", answers, 15)
+        video = subprocess.run(["ss", "-Hlun", "sport = :4444"], capture_output=True, text=True, check=True).stdout
+        check([line.split()[3] for line in video.splitlines()] == ["127.0.0.1:4444"],
+              "only this machine can send the feed its video")
         rtmp = Rtmp()
         procs.append(rtmp.proc)
         wait_for("RTMP subscriber", lambda: rtmp.frames, 15)
