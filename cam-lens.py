@@ -31,9 +31,10 @@ else, the output of the tools it runs included, goes to stderr. Exit 0 for "read
 when the camera could not be asked, or a lens chip answered and could not be set up: a camera that should
 focus and cannot is a fault, not a fixed-focus camera. A failed set-up is remembered for the boot too, so a
 restarting stream does not unbind and bind the camera drivers over and over. Exit 3 when the capture of step 2
-would not die: it holds the camera, anything that opens the camera next hangs in the kernel, and only a power
-cycle ends that (fpgas-online/fpgas.online-cam issue #26). Step 2 is therefore not run at all where step 3 could
-not follow it (TESTED_RECEIVERS).
+would not die: it holds the camera, and what opens the camera next hangs in the kernel too
+(fpgas-online/fpgas.online-cam issue #26). It is remembered, and every later run exits 3 without touching the camera
+for as long as that process is there; a power cycle of the Pi has ended it each time. Step 2 is therefore not run at
+all where step 3 could not follow it (TESTED_RECEIVERS).
 
 All of this is volatile: nothing is written outside /run, and a reboot starts from the firmware's device tree.
 """
@@ -57,6 +58,8 @@ AF_DIR = pathlib.Path(os.environ.get("FPGAS_CAM_AF_DIR", "/usr/share/fpgas-onlin
 TUNING_DIR = pathlib.Path(os.environ.get("FPGAS_CAM_TUNING_DIR", "/usr/share/libcamera/ipa/rpi"))
 RUN_DIR = pathlib.Path(os.environ.get("FPGAS_CAM_RUN_DIR", "/run/fpgas-cam"))
 VERDICT = RUN_DIR / "lens-verdict"  # "fixed-focus" or "failed: ...", for this boot
+STUCK = RUN_DIR / "lens-capture-stuck"  # the pid of a probe capture that would not die
+PROC = pathlib.Path(os.environ.get("FPGAS_CAM_PROC", "/proc"))
 UNBOUND = RUN_DIR / "lens-unbound.json"  # what bind_lens has unbound and not yet bound again
 
 # Camera receiver drivers the unbind and bind below have been run on (Pi 5, 5 Oct 2026). Unbinding any other
@@ -74,6 +77,7 @@ SILENCES_BEFORE_VERDICT = 4  # unanswered reads, 0.25 s apart, a streaming camer
 # What an I2C read of an address nobody acknowledges fails with. Any other error says nothing about a chip.
 NOBODY_THERE = (errno.ENXIO, errno.EREMOTEIO)
 TOOL_SECONDS = 30  # no tool run here takes longer; one that does is hung
+KILL_SECONDS = 30  # how long a killed capture may take to go: past it the camera is given up for this boot
 EXIT_STUCK = 3  # gst-libcam.sh fails the unit on it
 
 OVERLAY = """/dts-v1/;
@@ -101,6 +105,22 @@ class ProbeError(Exception):
 
 class CaptureStuckError(Exception):
     """The probe capture outlived SIGKILL: it is stuck in the kernel and holds the camera."""
+
+    def __init__(self, pid):
+        super().__init__(f"the probe capture (pid {pid}) did not die when killed")
+        self.pid = pid
+
+
+def check_not_stuck():
+    """CaptureStuckError while the capture an earlier run of this boot could not kill is still there."""
+    if not STUCK.exists():
+        return
+    pid = STUCK.read_text().strip()
+    comm = PROC / pid / "comm"  # there for a zombie with a thread left in the kernel, as #26's was
+    if comm.exists() and comm.read_text().strip() == "cam":
+        raise CaptureStuckError(pid)
+    log(f"the probe capture (pid {pid}) that did not die when killed has gone since")
+    STUCK.unlink()
 
 
 def log(*args):
@@ -251,7 +271,6 @@ def lens_answers(camera):
     # per frame; frames arriving is how we know the camera is powered.
     capture = dev = None
     answered, frames, silences, bus_error, tail = False, 0, 0, None, b""
-    stuck = False
     try:
         try:
             capture = subprocess.Popen(["cam", "-c1", f"--capture={PROBE_SECONDS * 30}"],
@@ -295,13 +314,12 @@ def lens_answers(camera):
             except subprocess.TimeoutExpired:
                 capture.kill()  # it must not keep the camera: the stream is about to want it
                 try:
-                    capture.communicate(timeout=5)
+                    capture.communicate(timeout=KILL_SECONDS)
                 except subprocess.TimeoutExpired:
-                    stuck = True
+                    # Before anything else that could fail or hang: nothing may lose this. i2c-dev stays loaded.
+                    raise CaptureStuckError(capture.pid) from None
         if loaded_here:
             subprocess.run(["modprobe", "-r", "i2c-dev"], check=False, stdout=sys.stderr)
-        if stuck:
-            raise CaptureStuckError(f"the probe capture (pid {capture.pid}) did not die when killed")
 
 
 def sysfs_write(path, text):
@@ -459,18 +477,20 @@ def main(argv=()):
         except OSError:
             log("another fpgas-cam-lens is running")
             return 1
-        recover()
-        if argv:
-            return 0
-        camera = find_camera()
-        if camera is None:
-            log("no bound sensor with a lens motor node in the device tree: nothing to do")
-            return 0
         try:
+            check_not_stuck()
+            recover()
+            if argv:
+                return 0
+            camera = find_camera()
+            if camera is None:
+                log("no bound sensor with a lens motor node in the device tree: nothing to do")
+                return 0
             ready, verdict = decide(camera)
         except CaptureStuckError as e:
-            log(f"{e}: it holds the camera, and nothing that opens the camera now would return. "
-                "Only a power cycle of this Pi frees it")
+            write_atomic(STUCK, f"{e.pid}\n")
+            log(f"{e}: it holds the camera, and what opens the camera now may never return. "
+                "Power-cycle this Pi to free it")
             return EXIT_STUCK
         if verdict:
             write_atomic(VERDICT, verdict + "\n")

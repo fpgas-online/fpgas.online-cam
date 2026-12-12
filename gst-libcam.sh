@@ -104,7 +104,7 @@ if [ -z "${CAM_SRC:-}" ]; then
             # stay "active" with no stream (#26): fail it here instead.
             if [ "${lens_status}" -eq 3 ]; then
                 echo "the camera is held by a process that cannot be killed: giving up (exit 79, not restarted)." >&2
-                echo "Only a power cycle of this Pi frees the camera" >&2
+                echo "Power-cycle this Pi to free the camera" >&2
                 exit 79
             fi
             echo "${CAM_LENS} failed (exit ${lens_status}, see above): streaming without autofocus" >&2

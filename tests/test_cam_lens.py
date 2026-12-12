@@ -61,6 +61,7 @@ def pi(tmp_path, monkeypatch):
     monkeypatch.setenv("FPGAS_CAM_AF_DIR", str(AF_DIR))
     monkeypatch.setenv("FPGAS_CAM_TUNING_DIR", str(tmp_path / "ipa"))
     monkeypatch.setenv("FPGAS_CAM_RUN_DIR", str(tmp_path / "run"))
+    monkeypatch.setenv("FPGAS_CAM_PROC", str(tmp_path / "proc"))
     spec = importlib.util.spec_from_file_location("cam_lens", SOURCE)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -475,24 +476,40 @@ def test_probe_capture_that_only_dies_when_killed_keeps_its_answer(probe):
 
 
 @pytest.mark.parametrize("reads", [(True,), ("EREMOTEIO",), ("EIO",)], ids=["answers", "silent", "could not ask"])
-def test_probe_capture_that_survives_its_kill_is_fatal_whatever_the_lens_said(probe, pi, reads):
+def test_probe_capture_that_survives_its_kill_is_fatal_whatever_the_lens_said(probe, pi, monkeypatch, reads):
     """#26: it holds the camera in the kernel, and whatever opens the camera next hangs there too."""
     reads = tuple(r if r is True else getattr(probe.errno, r) for r in reads)
-    with pytest.raises(pi.CaptureStuckError):
+    (pi.sys_root / "module/i2c_dev").rmdir()  # the probe loads i2c-dev itself, and would unload it at the end
+    tools = []
+    monkeypatch.setattr(pi, "run", tools.append)
+    monkeypatch.setattr(pi.subprocess, "run", lambda *a, **k: pytest.fail("nothing may run before the error is raised"))
+    with pytest.raises(pi.CaptureStuckError, match="pid 703"):
         probe(reads=reads, survives=("TERM", "KILL"))
+    assert tools == [["modprobe", "i2c-dev"]]
 
 
-def test_stuck_capture_has_its_own_exit_code_and_binds_nothing(pi, steps, monkeypatch, capsys):
+def test_stuck_capture_has_its_own_exit_code_for_as_long_as_it_is_there(pi, steps, monkeypatch, capsys):
+    """A restart of the service by hand must not run a second capture: it could fail fast, and the script would go on
+    to open the camera and hang there (#26 again)."""
     pi.lens()
+    asked = []
 
     def stuck(camera):
-        raise pi.CaptureStuckError("the probe capture (pid 703) did not die when killed")
+        asked.append(camera)
+        raise pi.CaptureStuckError(703)
 
     monkeypatch.setattr(pi, "lens_answers", stuck)
-    assert pi.main() == pi.EXIT_STUCK == 3
-    out = capsys.readouterr()
-    assert out.out == "" and "did not die when killed" in out.err and "power cycle" in out.err
-    assert steps == [] and not pi.VERDICT.exists()
+    (pi.PROC / "703").mkdir(parents=True)
+    (pi.PROC / "703/comm").write_text("cam\n")
+    for argv in ((), (), ("--recover",)):
+        assert pi.main(argv) == pi.EXIT_STUCK == 3
+        out = capsys.readouterr()
+        assert out.out == "" and "did not die when killed" in out.err and "Power-cycle" in out.err
+    assert len(asked) == 1 and steps == [] and not pi.VERDICT.exists()
+    (pi.PROC / "703/comm").write_text("bash\n")  # it went after all, and its pid is another program's now
+    monkeypatch.setattr(pi, "lens_answers", lambda camera: False)
+    assert pi.main() == 0 and not pi.STUCK.exists()
+    assert "has gone since" in capsys.readouterr().err
 
 
 def test_probe_waits_for_the_bus_node_to_appear(probe):

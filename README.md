@@ -85,16 +85,18 @@ the light went off.
 Things that are deliberate:
 
 - **A capture that cannot be killed fails the service.** The capture of step 2 can hang in the kernel. It then
-  holds the camera, and the next program that opens the camera hangs as well: `fpgas-cam` stayed `active` for
-  days with no stream (issue #26, two hosts with a unicam receiver). `fpgas-cam-lens` exits 3, `gst-libcam.sh`
-  exits 79, and the unit stays `failed`, because a restart cannot free the camera. Power-cycle the Pi.
+  holds the camera, and the next program that opens the camera can hang as well: `fpgas-cam` stayed `active`
+  with no stream, for 82 minutes on one host and four days on another, until a power cycle (issue #26, both
+  with a unicam receiver). `fpgas-cam-lens` now exits 3 and `gst-libcam.sh` exits 79. systemd does not restart the
+  unit; it is `deactivating` for about six minutes while systemd tries to end the stuck process, then `failed`.
+  A restart by hand ends the same way for as long as that process is there. Power-cycle the Pi.
 - **The receiver is unbound together with the sensor.** Re-probing only the sensor while `rp1-cfe` stays bound
   makes the receiver register its video devices a second time; the kernel oopses in `cfe_async_complete` and
   the Pi then hangs in shutdown until it is power-cycled. Never do that.
 - **A lens that answers but cannot be set up is an error**, and so is a camera that could not be asked
   (`fpgas-cam-lens` exits 1 and says why); the stream still starts, unfocused, and says so in the journal. A
   failed set-up is remembered for the boot, so a restarting stream does not unbind and bind the camera drivers
-  again and again. A fixed-focus camera is not an error.
+  again and again. A camera found to be fixed-focus is not an error.
 - **The unbind-to-bind step cannot be cut short.** Termination signals are held off while the receiver and the
   sensor are unbound, what was unbound is noted in `/run/fpgas-cam/` first, and a later run that finds the note
   binds both again before doing anything else. A run that was killed outright leaves no sensor to find, so

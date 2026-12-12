@@ -198,7 +198,7 @@ def test_camera_held_by_a_stuck_probe_fails_the_unit_before_anything_opens_it(bo
     r = board(encoder="hw", CAM_LENS=lens_helper(tmp_path, "exit 3"))  # GST_LAUNCH=echo: a pipeline would be on stdout
     assert r.returncode == CAMERA_STUCK, r.stderr
     assert "gst-inspect" not in r.stderr and r.stdout == ""  # -x: every command the script runs is on stderr
-    assert "power cycle" in r.stderr
+    assert "Power-cycle" in r.stderr
 
 
 def test_the_unit_is_not_restarted_for_either_exit_code_that_a_restart_cannot_help():
