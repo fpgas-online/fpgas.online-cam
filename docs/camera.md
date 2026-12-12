@@ -32,6 +32,32 @@ cannot be ended, the new one stops with status 79.
 
 Any other failure (the stream server restarting, say) is retried every second.
 
+## The direct feed, port 4444
+
+TCP port 4444 of the Pi gives the camera's H.264 to whoever connects, over IPv4 or IPv6, with nothing in
+between: no RTMP, HLS or WebRTC, and no second encoder. From outside, the gateway forwards a port of its own to
+it for each Pi: `<s><pp>44` at Welland (switch 1 port 7: 10744), `<100+N>44` at PS1.
+
+```sh
+ffplay -f h264 -framerate 6 -fflags nobuffer -flags low_delay tcp://welland.fpgas.online:10744
+mpv --profile=low-latency --demuxer-lavf-format=h264 --container-fps-override=6 tcp://welland.fpgas.online:10744
+vlc --demux=h264 --h264-fps=6 tcp://welland.fpgas.online:10744
+```
+
+The stream is raw H.264 (Annex B) with no container, so it carries no times; hence the frame rate in the
+commands. It starts at the next keyframe, so within a second, and every keyframe has the SPS and PPS before it.
+
+`fpgas-cam-feed.service` serves it, in a process of its own. `gst-libcam.sh` sends it the encoded video over
+loopback UDP, which waits for nobody, so a client, or the loss of the whole service, cannot hold up the stream
+to the gateway. The service runs only while `fpgas-cam` is `active`: when the gateway gets no video there is no
+direct feed either, and with no camera the port is closed.
+
+- A client that falls more than 30 frames behind (5 seconds), beyond what the socket buffers hold, is disconnected.
+- There is room for about 25 clients. One too many ends the process and with it every client's connection;
+  systemd starts it again after 5 seconds.
+- If something else on the Pi has the port, the service tries again every 5 seconds, and
+  `journalctl -u fpgas-cam-feed` says `Address already in use`.
+
 ## On the gateway
 
 `stream_server` runs nginx-rtmp, which takes the Pi's stream and serves it as HLS under `/live`
