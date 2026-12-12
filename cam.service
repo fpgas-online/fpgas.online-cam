@@ -7,6 +7,8 @@ WantedBy=multi-user.target
 Description=stream video to nginx-rtmp
 After=network-online.target
 Wants=network-online.target
+# the same video for whoever connects to TCP port 4444
+Wants=fpgas-cam-feed.service
 StartLimitInterval=0
 
 [Service]

@@ -1,0 +1,36 @@
+# The direct H.264 feed: whoever connects to TCP port 4444 gets what the camera's
+# one encoder makes, raw (Annex B), from the next keyframe on.
+#
+# A process of its own, fed by gst-libcam.sh over loopback UDP, because an error
+# in one element can end a whole GStreamer pipeline, and tcpserversink has one
+# when its port is taken and when a client too many connects. Here that costs the
+# viewers of this feed some seconds, and the stream to the gateway nothing.
+
+[Unit]
+Description=direct H.264 feed of the camera on TCP port 4444
+# Wanted by fpgas-cam.service, and runs only while that streams. Not before:
+# GStreamer's first run in a boot looks through every plugin, and libcamera's
+# must not be loaded while fpgas-cam-lens has the camera.
+BindsTo=fpgas-cam.service
+After=fpgas-cam.service
+StartLimitIntervalSec=0
+
+[Service]
+# gst-launch runs on when an element of a live pipeline cannot start, serving
+# nothing; without a live source it fails as it should. So try the port first.
+ExecStartPre=/usr/bin/gst-launch-1.0 fakesrc num-buffers=0 ! tcpserversink host=:: port=4444
+# host=::        IPv4 and IPv6
+# next-keyframe  a client starts with a picture it can decode, the SPS and PPS
+#                before it, and the least delay
+# buffers-max    frames a client may be behind (5 s at 6 fps), on top of what its
+#                socket holds, before it is disconnected
+ExecStart=/usr/bin/gst-launch-1.0 \
+    udpsrc address=127.0.0.1 port=4444 caps=application/x-rtp,media=video,clock-rate=90000,encoding-name=H264 ! \
+    rtph264depay ! video/x-h264,stream-format=byte-stream,alignment=au ! \
+    tcpserversink host=:: port=4444 sync=false sync-method=next-keyframe buffers-max=30
+# Bounds the clients: about 25 fit beside the files of GStreamer itself.
+LimitNOFILE=40
+Nice=10
+Restart=always
+RestartSec=5
+TimeoutStopSec=5

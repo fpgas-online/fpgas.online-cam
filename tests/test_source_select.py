@@ -353,3 +353,29 @@ def test_nothing_is_watched_when_systemd_did_not_start_the_script(watched):
 def test_the_unit_takes_the_scripts_word_for_ready_and_alive():
     unit = (SCRIPT.parent / "cam.service").read_text().splitlines()
     assert {"Type=notify", "NotifyAccess=all", "TimeoutStartSec=180", "WatchdogSec=60"} <= set(unit)
+
+
+# --- the direct feed on TCP port 4444 (#21); tests/ci/feed.py runs it ------------------------------------------------
+
+@pytest.mark.parametrize("encoder", ["hw", "sw"])
+@pytest.mark.parametrize("source", ["csi", "usb", "test"])
+def test_every_source_goes_to_the_gateway_and_to_the_direct_feed_from_one_encoder(board, source, encoder):
+    if source == "csi":
+        board.node("v4l-subdev0", "ov5647 10-0036")
+    (board.byid / "usb-MACROSILICON_2109-video-index0").touch()
+    r = board(encoder=encoder, **({"CAM_SRC": "videotestsrc"} if source == "test" else {}))
+    assert r.returncode == 0, r.stderr
+    words = r.stdout.split()
+    assert words[0] == {"csi": "libcamerasrc", "usb": "v4l2src", "test": "videotestsrc"}[source]
+    assert words.count("x264enc") + words.count("v4l2h264enc") == 1
+    pipeline, rtmp, feed = " ".join(words).split(" h264. ! ")
+    assert pipeline.endswith("h264parse ! tee name=h264")
+    assert rtmp == "queue ! flvmux ! rtmpsink location=rtmp://127.0.0.1/pib/test"
+    assert feed.startswith("queue leaky=downstream !") and "udpsink host=127.0.0.1 port=4444" in feed
+
+
+def test_the_feed_unit_runs_with_the_stream_and_cannot_take_it_along():
+    units = {name: (SCRIPT.parent / name).read_text().splitlines() for name in ("cam.service", "cam-feed.service")}
+    assert "Wants=fpgas-cam-feed.service" in units["cam.service"]  # and not Requires= or BindsTo=
+    assert sum("feed" in line and not line.startswith("#") for line in units["cam.service"]) == 1
+    assert {"BindsTo=fpgas-cam.service", "After=fpgas-cam.service", "Restart=always"} <= set(units["cam-feed.service"])

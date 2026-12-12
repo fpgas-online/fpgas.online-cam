@@ -248,6 +248,9 @@ fi
 # PCB) and OCR fails; 200 keeps the white digits at >= 11.9:1 even on white (#9).
 # %Z names the zone the Pi keeps (UTC on the fleet), so that a viewer anywhere
 # can tell what the time means (#20).
+# The second leg is the direct feed on TCP port 4444 (#21), which cam-feed.service
+# serves in a process of its own. Nothing there can hold up or end this pipeline:
+# UDP to loopback waits for no receiver, and the queue drops rather than fills.
 # ${CAM_SRC} and ${venc} are deliberately unquoted: they are pipeline fragments.
 # shellcheck disable=SC2086
 ${GST_LAUNCH} ${CAM_SRC} ! \
@@ -255,6 +258,8 @@ ${GST_LAUNCH} ${CAM_SRC} ! \
     clockoverlay time-format="%H:%M:%S %Z" shaded-background=true shading-value=200 !\
     ${venc} !\
     video/x-h264,profile=high,level=\(string\)4.2 ! \
-    h264parse ! \
-    queue ! flvmux ! \
-    rtmpsink location="${RTMP_DEST}"
+    h264parse ! tee name=h264 \
+    h264. ! queue ! flvmux ! \
+    rtmpsink location="${RTMP_DEST}" \
+    h264. ! queue leaky=downstream ! rtph264pay config-interval=-1 mtu=60000 ! \
+    udpsink host=127.0.0.1 port=4444 sync=false async=false
