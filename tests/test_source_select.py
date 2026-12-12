@@ -195,10 +195,9 @@ def test_lens_that_cannot_be_set_up_is_reported_and_the_stream_still_starts(boar
 def test_camera_held_by_a_stuck_probe_fails_the_unit_before_anything_opens_it(board, tmp_path):
     """#26: fpgas-cam stayed "active" for days with no stream: the step after the probe hung on the camera."""
     board.node("v4l-subdev0", "ov5647 10-0036")
-    inspected = tmp_path / "inspected"
-    r = board(encoder="hw", CAM_LENS=lens_helper(tmp_path, "exit 3"), GST_LAUNCH=f"touch {inspected}")
+    r = board(encoder="hw", CAM_LENS=lens_helper(tmp_path, "exit 3"))  # GST_LAUNCH=echo: a pipeline would be on stdout
     assert r.returncode == CAMERA_STUCK, r.stderr
-    assert "gst-inspect" not in r.stderr and not inspected.exists()  # -x: every command the script runs is on stderr
+    assert "gst-inspect" not in r.stderr and r.stdout == ""  # -x: every command the script runs is on stderr
     assert "power cycle" in r.stderr
 
 
