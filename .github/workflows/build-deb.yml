@@ -9,9 +9,9 @@ name: Build and publish deb
 # Debian arch. The version is git-derived (vX.Y at a tag, vX.Y.postN
 # after it) via packaging/deb-version.py.
 #
-# Gated on CI: triggered when the "Lint" workflow completes for main, and
-# the publish step only runs when that run succeeded, so a red commit never
-# reaches the release. push:tags stays for cutting a new series directly,
+# Gated on CI: triggered when the "CI" workflow (shellcheck, the unit tests and
+# the end-to-end test) completes for main, and the publish step only runs when
+# that run succeeded, so a red commit never reaches the release. push:tags stays for cutting a new series directly,
 # and workflow_dispatch for manual re-runs.
 #
 # Ported from fpgas-online/fpgas.online-tt (tweed rebuild B1-8/B1-9,
@@ -19,7 +19,7 @@ name: Build and publish deb
 # ever pushed, so the fpgas.online apt repo never carried this package.
 on:
   workflow_run:
-    workflows: [Lint]
+    workflows: [CI]
     types: [completed]
     branches: [main]
   push:
@@ -35,7 +35,7 @@ jobs:
     # `branches: [main]` above matches the *head* branch name -- which for a
     # pull request from a fork is the fork's branch, so a fork branch called
     # `main` would otherwise get its code built and published here with
-    # `contents: write`. Only a successful Lint run of a push to this repo's
+    # `contents: write`. Only a successful CI run of a push to this repo's
     # own main is a release.
     if: >-
       github.event_name != 'workflow_run' ||

@@ -8,7 +8,7 @@ Pi's wall clock (`clockoverlay`), which is what these tests read back.
 
 ## In CI (no hardware)
 
-`.github/workflows/e2e-latency.yml` builds `tests/ci/Dockerfile` and runs
+`.github/workflows/ci.yml` builds `tests/ci/Dockerfile` and runs
 `tests/ci/e2e.py`, which starts an unprivileged nginx-rtmp (`tests/ci/nginx.conf`
 mirrors the infra repo's `pib.conf.j2` / `live-hls.conf.j2` -- keep them in
 step), runs the real `gst-libcam.sh` with `CAM_SRC=videotestsrc` and

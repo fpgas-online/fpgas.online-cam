@@ -1,0 +1,52 @@
+name: CI
+
+# Everything a commit has to pass. build-deb.yml publishes the package from a
+# commit on main only when this whole workflow succeeded, so a new check belongs
+# in here as a job, not in a workflow of its own (#28).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shellcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install shellcheck
+        run: sudo apt-get install -y shellcheck
+      - name: Run shellcheck
+        run: git ls-files -z '*.sh' | xargs -0 shellcheck --severity=warning
+
+  # gst-libcam.sh capture source selection against a fake sysfs (no GStreamer
+  # or hardware needed). See tests/test_source_select.py.
+  source-select:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Run tests
+        run: uv run --no-project --with pytest pytest -v tests/
+
+  # Glass-to-glass latency of the real pipeline, both legs: gst-libcam.sh
+  # (videotestsrc in place of the camera) -> nginx-rtmp, then HLS -> video.js
+  # AND mediamtx pulling that stream on demand -> WHEP (configs mirroring the
+  # production stream server and cam/webrtc roles), measured in real
+  # Google Chrome by OCR'ing the clockoverlay out of the displayed
+  # frames. See tests/README.md.
+  latency:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build test image
+        run: docker build -t fpgas-cam-e2e -f tests/ci/Dockerfile tests/ci
+      - name: Run end-to-end latency test
+        run: |
+          docker run --rm -v "$PWD:/src:ro" fpgas-cam-e2e \
+            uv run --no-project tests/ci/e2e.py --samples 5 --max-latency 8 \
+              --whep-max-latency 2
