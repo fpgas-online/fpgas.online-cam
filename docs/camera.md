@@ -54,7 +54,11 @@ direct feed either, and with no camera the port is closed.
 
 - A client that falls more than 30 frames behind (5 seconds), beyond what the socket buffers hold, is disconnected.
 - There is room for about 25 clients. One too many ends the process and with it every client's connection;
-  systemd starts it again after 5 seconds.
+  systemd starts it again after 5 seconds, and on a busy Pi that start takes some 8 seconds more. One client can
+  do this again and again, and then nobody has the direct feed; the stream to the gateway goes on.
+- The service may use a quarter of one processor core at most (`CPUQuota` in its unit). The port is open to the
+  internet, and without the limit a few clients that send data to it took so much of a busy Pi that the stream to
+  the gateway lost nearly half of its frames.
 - If something else on the Pi has the port, the service tries again every 5 seconds, and
   `journalctl -u fpgas-cam-feed` says `Address already in use`.
 
