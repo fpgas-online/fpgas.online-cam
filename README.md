@@ -12,7 +12,6 @@ Provides the camera capture pipeline that streams live video from Raspberry Pi c
 |------|---------|
 | `gst-libcam.sh` | GStreamer pipeline using libcamera for local RTMP streaming |
 | `gst-libcam-yt.sh` | GStreamer pipeline for YouTube live streaming |
-| `cam.sh` | Wrapper script for camera capture |
 | `cam.service` | systemd service unit for automatic camera startup |
 | `cam-lens.py` | Installed as `fpgas-cam-lens`: finds out whether the CSI camera has a lens motor and hands the lens to libcamera (below) |
 | `af/ov5647.json` | The autofocus section added to libcamera's stock OV5647 tuning for modules with a lens motor |
