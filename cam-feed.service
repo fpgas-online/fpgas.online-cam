@@ -31,6 +31,9 @@ ExecStart=/usr/bin/gst-launch-1.0 \
 # Bounds the clients: about 25 fit beside the files of GStreamer itself.
 LimitNOFILE=40
 Nice=10
+# At most a quarter of one core, whatever comes in: the port is open to the internet, the server reads and throws
+# away what a client sends, and the camera's own pipeline needs the rest. Normal use is a few percent.
+CPUQuota=25%
 Restart=always
 RestartSec=5
 TimeoutStopSec=5
