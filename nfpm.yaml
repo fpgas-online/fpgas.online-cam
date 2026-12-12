@@ -6,6 +6,9 @@ maintainer: fpgas.online <apt@fpgas.online>
 description: Camera capture and GStreamer streaming for fpgas.online Pi boards
 license: Apache-2.0
 depends:
+  # gst-libcam.sh: ss and pgrep tell it whether the stream server acknowledges video
+  - iproute2
+  - procps
   - gstreamer1.0-tools
   - gstreamer1.0-plugins-base
   - gstreamer1.0-plugins-good
@@ -34,5 +37,7 @@ contents:
     dst: /usr/share/fpgas-online/cam/af/ov5647.json
   - src: cam.service
     dst: /usr/lib/systemd/system/fpgas-cam.service
+  - src: cam-feed.service
+    dst: /usr/lib/systemd/system/fpgas-cam-feed.service
 scripts:
   postinstall: postinstall.sh

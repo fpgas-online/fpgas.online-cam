@@ -43,6 +43,30 @@ CAM_LENS_NOTE=${CAM_LENS_NOTE:-/run/fpgas-cam/lens-unbound.json}
 CSI=
 if [ "${CAM_SRC:-}" = "libcamerasrc" ]; then CSI=1; fi
 
+# Under systemd, a process of an earlier run that is still in this unit's
+# control group could not be killed: systemd sends SIGKILL and waits before it
+# starts the unit again. It is stuck in the kernel, most likely on the camera,
+# and this run would get stuck behind it and leave one more (#26). Fail, where
+# "Restart" cannot repeat it. Read with builtins: a child would be in the list.
+CGROUP_FS=${CGROUP_FS:-/sys/fs/cgroup}
+if [ -n "${NOTIFY_SOCKET:-}" ]; then
+    IFS=: read -r _ _ cgroup < /proc/self/cgroup
+    mapfile -t procs < "${CGROUP_FS}${cgroup}/cgroup.procs"
+    stuck=
+    for pid in "${procs[@]}"; do
+        [ "${pid}" = "$$" ] && continue
+        # one that ended since the list was read is not stuck
+        [ -e "/proc/${pid}/comm" ] || continue
+        read -r name < "/proc/${pid}/comm"
+        stuck="${stuck} ${name}(${pid})"
+    done
+    if [ -n "${stuck}" ]; then
+        echo "processes of an earlier run cannot be killed:${stuck}. Giving up (exit 79, not restarted)." >&2
+        echo "Power-cycle this Pi to free the camera" >&2
+        exit 79
+    fi
+fi
+
 find_camera() {
     if grep -qsE ' [0-9]+-00[0-9a-f]{2}$' "${V4L_SYSFS}"/v4l-subdev*/name; then
         CAM_SRC=libcamerasrc
@@ -98,7 +122,16 @@ if [ -z "${CAM_SRC:-}" ]; then
                 echo "${CAM_LENS} printed '${tuning}', which is not a file: streaming with the stock tuning, unfocused" >&2
             fi
         else
-            echo "${CAM_LENS} failed (exit $?, see above): streaming without autofocus" >&2
+            lens_status=$?
+            # 3: its capture is stuck in the kernel and holds the camera. The
+            # next step (gst-inspect) would hang there too, and the unit would
+            # stay "active" with no stream (#26): fail it here instead.
+            if [ "${lens_status}" -eq 3 ]; then
+                echo "the camera is held by a process that cannot be killed: giving up (exit 79, not restarted)." >&2
+                echo "Power-cycle this Pi to free the camera" >&2
+                exit 79
+            fi
+            echo "${CAM_LENS} failed (exit ${lens_status}, see above): streaming without autofocus" >&2
         fi
     fi
 fi
@@ -154,6 +187,58 @@ if [ -n "${WIDTH:-}" ]; then
     SIZE_CAPS="width=${WIDTH},height=${HEIGHT},"
 fi
 
+# "active" has to mean that the gateway gets video (#26: the unit was green
+# for days with no stream). cam.service is Type=notify: tell systemd the unit
+# is ready once the stream server has acknowledged more than the RTMP
+# handshake, and after that keep its watchdog quiet only while the count
+# grows. No stream in TimeoutStartSec, or none for WatchdogSec: systemd ends
+# the unit and starts it again.
+READY_SECS=${READY_SECS:-5}   # between looks until the unit is ready
+WATCH_SECS=${WATCH_SECS:-20}  # and after: three looks in WatchdogSec
+STREAM_BYTES=${STREAM_BYTES:-20000}
+
+# The bytes the stream server has acknowledged on the connection of a child of
+# this script, the pipeline: not on one that anything else on the Pi has to the
+# same port. ss prints a connection on one line, its counters on the next.
+stream_bytes() {
+    local pids
+    pids=$(pgrep -d '|' -P $$)
+    ss -tinpH state established "dport = :$1" | awk -v own="pid=(${pids})," '
+        /^[^ \t]/ { mine = ($0 ~ own) }
+        mine && match($0, /bytes_acked:[0-9]+/) { print substr($0, RSTART + 12, RLENGTH - 12); exit }'
+}
+
+watch_stream() {
+    set +x  # or every look would fill the journal
+    local hostport=${RTMP_DEST#*://} port acked last=0 ready='' pause=${READY_SECS}
+    hostport=${hostport%%/*}
+    port=${hostport##*:}
+    case "${port}" in
+        "${hostport}" | *[!0-9]*) port=1935 ;;  # no port given (an IPv6 address ends in "]")
+    esac
+    while sleep "${pause}"; do
+        acked=$(stream_bytes "${port}")
+        acked=${acked:-0}
+        if [ -z "${ready}" ]; then
+            # said again at the next look if it did not get through
+            if [ "${acked}" -ge "${STREAM_BYTES}" ] &&
+                systemd-notify --ready --status="streaming to ${RTMP_DEST}"; then
+                ready=1
+                pause=${WATCH_SECS}
+            fi
+        elif [ "${acked}" -gt "${last}" ]; then
+            systemd-notify WATCHDOG=1
+        fi
+        last=${acked}
+    done
+}
+
+if [ -n "${NOTIFY_SOCKET:-}" ]; then
+    watch_stream &
+    watcher=$!
+    trap 'kill "${watcher}"' EXIT  # it ends with this script, never after it
+fi
+
 # example of using encode bin to select encoder
 # gst-launch-1.0 videotestsrc ! video/x-raw,width=640,height=480 ! queue ! \
 #   encodebin ! h264parse ! qtmux ! filesink location=output.mp4
@@ -163,6 +248,9 @@ fi
 # PCB) and OCR fails; 200 keeps the white digits at >= 11.9:1 even on white (#9).
 # %Z names the zone the Pi keeps (UTC on the fleet), so that a viewer anywhere
 # can tell what the time means (#20).
+# The second leg is the direct feed on TCP port 4444 (#21), which cam-feed.service
+# serves in a process of its own. Nothing there can hold up or end this pipeline:
+# UDP to loopback waits for no receiver, and the queue drops rather than fills.
 # ${CAM_SRC} and ${venc} are deliberately unquoted: they are pipeline fragments.
 # shellcheck disable=SC2086
 ${GST_LAUNCH} ${CAM_SRC} ! \
@@ -170,6 +258,8 @@ ${GST_LAUNCH} ${CAM_SRC} ! \
     clockoverlay time-format="%H:%M:%S %Z" shaded-background=true shading-value=200 !\
     ${venc} !\
     video/x-h264,profile=high,level=\(string\)4.2 ! \
-    h264parse ! \
-    queue ! flvmux ! \
-    rtmpsink location="${RTMP_DEST}"
+    h264parse ! tee name=h264 \
+    h264. ! queue ! flvmux ! \
+    rtmpsink location="${RTMP_DEST}" \
+    h264. ! queue leaky=downstream ! rtph264pay config-interval=-1 mtu=60000 ! \
+    udpsink host=127.0.0.1 port=4444 sync=false async=false

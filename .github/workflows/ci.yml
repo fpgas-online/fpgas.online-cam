@@ -52,3 +52,9 @@ jobs:
           docker run --rm -v "$PWD:/src:ro" fpgas-cam-e2e \
             uv run --no-project tests/ci/e2e.py --samples 5 --max-latency 8 \
               --whep-max-latency 2
+      # cam-feed.service: the feed on port 4444, and that no client of it
+      # reaches the RTMP stream.
+      - name: Run direct feed test
+        run: |
+          docker run --rm -v "$PWD:/src:ro" fpgas-cam-e2e \
+            uv run --no-project tests/ci/feed.py

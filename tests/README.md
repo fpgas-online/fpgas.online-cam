@@ -35,6 +35,19 @@ own has no H.264 and cannot play this stream at all (video.js:
 `MEDIA_ERR_SRC_NOT_SUPPORTED`), and a distro chromium is not what viewers
 run.
 
+## The direct feed (port 4444)
+
+`tests/ci/feed.py`, in the same image, runs `gst-libcam.sh` into nginx-rtmp again and beside it the command of
+`cam-feed.service`. It decodes what a client gets over IPv4 and over IPv6 and checks that it is the test picture.
+Then it watches the RTMP stream from a subscriber, frame by frame, while one client never reads and others come
+and go, while the feed's process is stopped, and after a crowd of clients has ended it: the frame rate must stay
+and no frame may be a second late.
+
+    docker run --rm -v "$PWD:/src:ro" fpgas-cam-e2e uv run --no-project tests/ci/feed.py
+
+Port 4444 is opened on every address of the container. How the two units start and stop together is systemd's
+work and is not tested here.
+
 ## On real hardware
 
 Point the same measurement tool at a live board page from any machine with

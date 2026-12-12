@@ -7,13 +7,30 @@ WantedBy=multi-user.target
 Description=stream video to nginx-rtmp
 After=network-online.target
 Wants=network-online.target
+# the same video for whoever connects to TCP port 4444
+Wants=fpgas-cam-feed.service
 StartLimitInterval=0
 
 [Service]
+# Ready, and alive, is what gst-libcam.sh says: the stream server acknowledges
+# video from this Pi. Before that the unit is "activating". 180 s covers the
+# longest start that can still succeed: the wait for a camera (30 s), the lens
+# probe with a capture that is slow to die (52 s), its overlay tools at their
+# time limit (65 s) and the pipeline (15 s on a Pi 3B+).
+Type=notify
+NotifyAccess=all
+TimeoutStartSec=180
+WatchdogSec=60
 ExecStart=/usr/local/bin/fpgas-gst-libcam.sh
 Restart=always
 RestartSec=1
 # 78 = gst-libcam.sh found no camera. Stay stopped: a CSI camera can only be
 # connected with the board off; other failures (e.g. the stream server
 # restarting) keep retrying.
-RestartPreventExitStatus=78
+# 79 = the camera is held by a process stuck in the kernel (#26), the lens
+# probe's or one of an earlier run that systemd could not end: a restart
+# cannot free it, so there is none; power-cycle the Pi. systemd tries to end
+# that process first, so the unit is "deactivating" for about six minutes (four
+# times the default stop timeout) and then "failed". The stop timeout is left
+# as it is: fpgas-cam-lens may need it to finish binding the camera again.
+RestartPreventExitStatus=78 79
