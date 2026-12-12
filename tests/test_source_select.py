@@ -75,6 +75,15 @@ def test_usb_grabber_used_when_no_csi_sensor(board):
     assert words.index("videorate") < words.index("videoconvert") < words.index("clockoverlay")
 
 
+def test_the_clock_in_the_picture_names_its_zone(board, tmp_path):
+    board.node("v4l-subdev0", "ov5647 10-0036")
+    launch = tmp_path / "launch"  # one argument a line: the format has a space and must stay one argument
+    launch.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+    launch.chmod(0o755)
+    arguments = board(GST_LAUNCH=str(launch)).stdout.splitlines()
+    assert arguments[arguments.index("clockoverlay") + 1] == "time-format=%H:%M:%S %Z"
+
+
 def test_csi_sensor_wins_over_usb_grabber(board):
     board.node("v4l-subdev2", "imx708 10-001a")
     (board.byid / "usb-MACROSILICON_2109-video-index0").touch()

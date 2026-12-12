@@ -4,7 +4,7 @@
 # Chromium has no H.264 at all (MEDIA_ERR_SRC_NOT_SUPPORTED on this stream),
 # and a distro chromium is its own codec/WebRTC configuration, so a pass in
 # either says little about Chrome. Plus tesseract to read the clockoverlay
-# burned into every frame. Used by .github/workflows/e2e-latency.yml
+# burned into every frame. Used by .github/workflows/ci.yml
 # and for local runs (see tests/README.md). Multi-arch: works on amd64 runners
 # and arm64 dev boxes alike.
 FROM debian:trixie-slim
