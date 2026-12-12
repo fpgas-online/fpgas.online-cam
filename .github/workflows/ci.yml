@@ -3,6 +3,8 @@ name: CI
 # Everything a commit has to pass. build-deb.yml publishes the package from a
 # commit on main only when this whole workflow succeeded, so a new check belongs
 # in here as a job, not in a workflow of its own (#28).
+# Give no job an `if`: a skipped job counts as passed, and the package would be
+# published without it.
 on:
   push:
     branches: [main]

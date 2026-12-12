@@ -11,8 +11,10 @@ name: Build and publish deb
 #
 # Gated on CI: triggered when the "CI" workflow (shellcheck, the unit tests and
 # the end-to-end test) completes for main, and the publish step only runs when
-# that run succeeded, so a red commit never reaches the release. push:tags stays for cutting a new series directly,
-# and workflow_dispatch for manual re-runs.
+# that run succeeded, so a red commit never reaches the release. push:tags is
+# for cutting a new series directly, and workflow_dispatch for manual re-runs:
+# both first look up that CI passed on the same commit on main, and fail when
+# it did not.
 #
 # Ported from fpgas-online/fpgas.online-tt (tweed rebuild B1-8/B1-9,
 # 2026-08-25): the old tag-gated workflow never published — no v* tag was
@@ -28,6 +30,7 @@ on:
 
 permissions:
   contents: write # to create/update the current series GitHub Release
+  actions: read # to look up the commit's CI run
 
 jobs:
   build:
@@ -43,8 +46,29 @@ jobs:
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_branch == 'main' &&
        github.event.workflow_run.head_repository.full_name == github.repository)
+    # One at a time: two builds could both try to create a new series' release.
+    # GitHub keeps only the newest of the builds that wait, so an older commit's
+    # package may be left out when a newer one is on its way.
+    concurrency:
+      group: build-deb
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     steps:
+      - name: CI passed on this commit on main
+        if: github.event_name != 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          passed="$(gh run list --workflow ci.yml --branch main --event push \
+            --commit "$GITHUB_SHA" --status success --json url --jq '.[].url')"
+          if [ -z "$passed" ]; then
+            echo "::error::no successful CI run of a push to main for $GITHUB_SHA: merge it and let CI pass, then run this again"
+            exit 1
+          fi
+          echo "$passed"
+
       - uses: actions/checkout@v4
         with:
           # Pin to the SHA CI validated, not the default-branch HEAD (which a
