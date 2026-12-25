@@ -31,8 +31,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+      # tests/test_deb_version.py runs packaging/deb-version.py, which reads
+      # nfpm.yaml with PyYAML.
+      - name: Install python3-yaml
+        run: sudo apt-get install -y python3-yaml
       - name: Run tests
         run: uv run --no-project --with pytest pytest -v tests/
+
+  # The version a merge of this commit would carry, and why (packaging/
+  # deb-version.py --explain): on a pull request, checkout is the merge of
+  # the PR into main, so a PR that changes no packaged file shows the version
+  # main already has, which build-deb.yml would not publish again (issue 41).
+  package-version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history + tags: the version commit and git describe
+      - name: Install python3-yaml
+        run: sudo apt-get install -y python3-yaml
+      - name: The package version and the commit it comes from
+        run: python3 packaging/deb-version.py --explain
 
   # Glass-to-glass latency of the real pipeline, both legs: gst-libcam.sh
   # (videotestsrc in place of the camera) -> nginx-rtmp, then HLS -> video.js
