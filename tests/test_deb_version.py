@@ -235,10 +235,13 @@ def test_an_nfpm_yaml_that_lists_no_file_is_an_error_not_a_guess(main):
     assert done.returncode != 0 and "lists no packaged file" in done.stderr
 
 
-# Review of PR 42: nfpm.yaml is read strictly. A form the reader does not know is an error, never a file quietly left
-# out of the inputs (later changes to it would publish nothing).
+# Review of PR 42: nfpm.yaml is read as YAML (PyYAML), and walked: every file it names is an input, whatever YAML form
+# names it. What the reader does not know (overrides:, a packager section, an unknown script key or entry type, a path
+# it cannot follow) is an error, never a file quietly left out of the inputs (a later change to it would publish
+# nothing).
 
-NFPM_HEAD = "name: fpgas-online-cam\narch: all\nversion: \"${VERSION}\"\n"
+NFPM_HEAD = "name: fpgas-online-cam\narch: all\nversion: \"${VERSION}\"\ndescription: Camera config: lens, src: files\n"
+A = "contents:\n  - src: a.sh\n    dst: /a\n"
 
 
 def inputs_of(main, nfpm):
@@ -251,27 +254,50 @@ def inputs_of(main, nfpm):
     ("contents:\n  - src: a.sh # the tool\n    dst: /usr/local/bin/a\n", "a.sh"),
     ("contents:\n  - dst: /usr/local/bin/b\n    src: b.sh\n    file_info:\n      mode: 0755\n", "b.sh"),
     ("contents:\n  - src: 'c.sh'\n    dst: /c\n", "c.sh"),
-    ("contents:\n  - src: a.sh\n    dst: /a\nscripts:\n  postinstall: post.sh  # after\n", "post.sh"),
-    ("contents:\n  - src: a.sh\n    dst: /a\nchangelog: changelog.yml\n", "changelog.yml"),
-    ("contents:\n  - src: a.sh\n    dst: /a\n    type: config\n", "a.sh"),
+    ("contents:\n  - {src: d.sh, dst: /d}\n", "d.sh"),
+    ("contents:\n  - src: >-\n      e.sh\n    dst: /e\n", "e.sh"),
+    ("contents:\n  - \"src\": f.sh\n    dst: /f\n", "f.sh"),
+    ("contents:\n  - src : g.sh\n    dst: /g\n", "g.sh"),
+    ("tool: &t h.sh\ncontents:\n  - src: *t\n    dst: /h\n", "h.sh"),
+    ("contents:\n- src: i.sh\n  dst: /i\n", "i.sh"),
+    ("contents:\n  - src: \"j k.sh\"\n    dst: /j\n", "j k.sh"),
+    ("contents:\n  - src: l.sh\n    dst: /l\n    type: config\n", "l.sh"),
+    ("contents:\n  - src: a.sh\n    dst: /a\n  - src: m\n    dst: /m\n    type: tree\n", "m"),
+    (A + "scripts:\n  postinstall: post.sh  # after\n", "post.sh"),
+    (A + "scripts:\n    preremove: pre.sh\n", "pre.sh"),
+    (A + "changelog: changelog.yml\n", "changelog.yml"),
 ])
-def test_the_forms_nfpm_allows_are_read(main, nfpm, taken):
+def test_every_yaml_form_that_names_a_file_is_read(main, nfpm, taken):
     done = inputs_of(main, nfpm)
     assert done.returncode == 0, done.stderr
-    assert taken in done.stdout.split()
+    assert taken in done.stdout.splitlines()
+
+
+def test_a_symlinks_target_is_not_an_input(main):
+    done = inputs_of(main, A + "  - src: /usr/local/bin/a\n    dst: /usr/bin/a\n    type: symlink\n")
+    assert done.returncode == 0, done.stderr
+    assert "/usr/local/bin/a" not in done.stdout.splitlines() and "a.sh" in done.stdout.splitlines()
 
 
 @pytest.mark.parametrize("nfpm, why", [
-    ("contents:\n  - {src: a.sh, dst: /a}\n", "src"),
-    ("contents:\n  - src: \"a b.sh\"\n    dst: /a\n", "src"),
-    ("contents:\n  - src: a.sh\n    dst: /a\noverrides:\n  deb:\n    scripts:\n      postinstall: deb-post.sh\n",
-     "overrides"),
-    ("contents:\n  - src: a.sh\n    dst: /a\ndeb:\n  scripts:\n    templates: templates\n", "templates"),
-    ("contents:\n  - src: a.sh\n    dst: /a\nscripts:\n  postupgrade: up.sh\n", "postupgrade"),
+    (A + "overrides:\n  deb:\n    scripts:\n      postinstall: deb-post.sh\n", "overrides"),
+    (A + "deb:\n  scripts:\n    templates: templates\n", "deb"),
+    (A + "deb:\n  signature:\n    key_file: key.gpg\n", "deb"),
+    (A + "scripts:\n  postupgrade: up.sh\n", "postupgrade"),
+    (A + "scripts:\n  postinstall: [a.sh]\n", "postinstall"),
+    (A + "  - src: x.sh\n    dst: /x\n    type: whatever\n", "whatever"),
+    (A + "  - src: ${TOOL}\n    dst: /x\n", "${TOOL}"),
+    (A + "  - src: /etc/x.conf\n    dst: /etc/x.conf\n", "/etc/x.conf"),
+    (A + "  - src: ../x.sh\n    dst: /x\n", "../x.sh"),
+    (A + "  - dst: /x\n", "no src"),
+    (A + "  - src: [x.sh]\n    dst: /x\n", "src"),
+    ("contents: a.sh\n", "contents"),
+    ("contents:\n  - src: a.sh\n  dst: [\n", "YAML"),
 ])
-def test_a_form_the_reader_does_not_know_is_an_error_not_a_file_left_out(main, nfpm, why):
+def test_what_the_reader_does_not_know_is_an_error_not_a_file_left_out(main, nfpm, why):
     done = inputs_of(main, nfpm)
-    assert done.returncode != 0 and why in done.stderr and "nfpm.yaml" in done.stderr
+    assert done.returncode != 0, done.stdout
+    assert why in done.stderr and "nfpm.yaml" in done.stderr
 
 
 def test_an_annotated_tag_that_is_not_vx_y_is_not_a_series(main):
