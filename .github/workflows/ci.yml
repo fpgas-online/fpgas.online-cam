@@ -34,6 +34,19 @@ jobs:
       - name: Run tests
         run: uv run --no-project --with pytest pytest -v tests/
 
+  # The version a merge of this commit would carry, and why (packaging/
+  # deb-version.py --explain): on a pull request, checkout is the merge of
+  # the PR into main, so a PR that changes no packaged file shows the version
+  # main already has, which build-deb.yml would not publish again (issue 41).
+  package-version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history + tags: the version commit and git describe
+      - name: The package version and the commit it comes from
+        run: python3 packaging/deb-version.py --explain
+
   # Glass-to-glass latency of the real pipeline, both legs: gst-libcam.sh
   # (videotestsrc in place of the camera) -> nginx-rtmp, then HLS -> video.js
   # AND mediamtx pulling that stream on demand -> WHEP (configs mirroring the
