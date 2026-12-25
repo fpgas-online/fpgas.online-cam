@@ -42,9 +42,26 @@ REPO = Path(_REPO_OVERRIDE) if _REPO_OVERRIDE else _DEFAULT_REPO
 # What decides how the package is built, besides the files it packages.
 BUILD_INPUTS = ("nfpm.yaml", "packaging/deb-version.py", ".github/workflows/build-deb.yml")
 
-# nfpm.yaml's `- src: <path>` lines and `<script>: <path>` lines under `scripts:`.
-_SRC = re.compile(r"^\s*-\s*src:\s*(\S+)\s*$")
-_SCRIPT = re.compile(r"^\s+(?:preinstall|postinstall|preremove|postremove):\s*(\S+)\s*$")
+# nfpm.yaml is read line by line, strictly: a form this reader does not know is an error, never a file quietly
+# left out of the inputs (a later change to it would then publish nothing). It reads `src: <path>` in a `contents:`
+# item (first key or not), `<script>: <path>` directly under the top-level `scripts:`, and the top-level
+# `changelog: <path>`; a path is one word, quoted or not, and a trailing `# comment` is allowed.
+_PATH = r"""(?:'([^'\s]+)'|"([^"\s]+)"|([^\s'"#{}\[\],]+))"""
+_SRC = re.compile(r"^\s+(?:-\s+)?src:\s*" + _PATH + r"\s*$")
+_SCRIPT_KEYS = ("preinstall", "postinstall", "preremove", "postremove")
+_SCRIPT = re.compile(r"^  (" + "|".join(_SCRIPT_KEYS) + r"):\s*" + _PATH + r"\s*$")
+_CHANGELOG = re.compile(r"^changelog:\s*" + _PATH + r"\s*$")
+# Keys that name a file nfpm reads, anywhere: each such line must be one the reader took.
+_FILE_KEY = re.compile(r"(?:^|[\s{,-])(src|preinstall|postinstall|preremove|postremove|postupgrade|preupgrade|"
+                       r"pretrans|posttrans|templates|config|rules|changelog):(?:\s|$)")
+
+
+def _uncomment(line: str) -> str:
+    return re.sub(r"(^|\s)#.*$", "", line).rstrip()
+
+
+def _path(m: re.Match) -> str:
+    return next(g for g in m.groups()[-3:] if g)
 
 
 class VersionError(Exception):
@@ -73,13 +90,27 @@ def inputs() -> list[str]:
         lines = nfpm.read_text().splitlines()
     except OSError as exc:
         raise VersionError(f"cannot read {nfpm}: {exc}") from None
-    found, in_scripts = [], False
-    for line in lines:
-        if line and not line[0].isspace():
-            in_scripts = line.startswith("scripts:")
-        m = _SRC.match(line) or (_SCRIPT.match(line) if in_scripts else None)
-        if m:
-            found.append(m.group(1).strip("'\""))
+    found, section = [], None
+    for number, raw in enumerate(lines, 1):
+        line = _uncomment(raw)
+        if not line.strip():
+            continue
+        if not line[0].isspace():
+            section = line.split(":", 1)[0].strip()
+            if section == "overrides":
+                raise VersionError(f"{nfpm}:{number}: overrides: is not read by packaging/deb-version.py; the files "
+                                   "it names would not make a new version. Teach the reader first.")
+        if section == "contents" and (m := _SRC.match(line)):
+            found.append(_path(m))
+        elif section == "scripts" and (m := _SCRIPT.match(line)):
+            found.append(_path(m))
+        elif m := _CHANGELOG.match(line):
+            found.append(_path(m))
+        elif key := _FILE_KEY.search(line):
+            raise VersionError(f"{nfpm}:{number}: {raw.strip()!r} names a file ({key.group(1)}:) in a form "
+                               "packaging/deb-version.py does not read; it would be left out of the inputs, and a "
+                               "later change to it would publish nothing. Write it as the reader takes it, or teach "
+                               "the reader.")
     if not found:
         raise VersionError(f"{nfpm} lists no packaged file (no `- src:` line): the inputs cannot be told")
     return sorted(set(found) | set(BUILD_INPUTS))
@@ -103,11 +134,11 @@ def version_commit() -> str:
 def describe(commit: str) -> tuple[str, str]:
     """(series tag, version) of `commit`: vX.Y and X.Y or X.Y.postN."""
     try:
-        out = _git("describe", "--tags", "--long", "--match", "v[0-9]*", commit)
+        out = _git("describe", "--tags", "--long", "--match", "v[0-9]*.[0-9]*", commit)
     except VersionError as exc:
         raise VersionError(f"no vX.Y series tag is reachable from {commit[:12]} (were the tags fetched?): "
                            f"{exc}") from None
-    m = re.fullmatch(r"(v(.+))-(\d+)-g[0-9a-f]+", out)
+    m = re.fullmatch(r"(v(\d+\.\d+))-(\d+)-g[0-9a-f]+", out)
     if not m:
         raise VersionError(f"unexpected git describe output {out!r}")
     tag, base, n = m.group(1), m.group(2), int(m.group(3))
