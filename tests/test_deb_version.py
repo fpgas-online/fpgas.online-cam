@@ -60,13 +60,20 @@ class Main:
         (self.path / name).parent.mkdir(parents=True, exist_ok=True)
         (self.path / name).write_text(text)
 
+    def change(self, name, what):
+        """nfpm.yaml gains a comment (it must still list what it packages); any other file is rewritten."""
+        if name == "nfpm.yaml":
+            self.write(name, (self.path / name).read_text() + f"# {what}\n")
+        else:
+            self.write(name, what + "\n")
+
     def merge(self, *names):
         """A pull request changing `names`, merged with a merge commit; the merge's id."""
         self.n += 1
         branch = f"pr-{self.n}"
         git(self.path, "checkout", "-q", "-b", branch)
         for name in names:
-            self.write(name, f"change {self.n}\n")
+            self.change(name, f"change {self.n}")
             git(self.path, "add", name)
             git(self.path, "commit", "-q", "-m", f"change {name}")
         git(self.path, "checkout", "-q", "main")
@@ -77,7 +84,7 @@ class Main:
         """A commit straight on main (no merge); its id."""
         self.n += 1
         for name in names:
-            self.write(name, f"direct {self.n}\n")
+            self.change(name, f"direct {self.n}")
             git(self.path, "add", name)
         git(self.path, "commit", "-q", "-m", f"direct {self.n}")
         return git(self.path, "rev-parse", "HEAD")
@@ -219,3 +226,10 @@ def test_with_no_series_tag_it_is_an_error_not_a_guess(tmp_path):
     repo.merge("gst-libcam.sh")
     done = version(repo.path, check=False)
     assert done.returncode != 0 and "vX.Y" in done.stderr
+
+
+def test_an_nfpm_yaml_that_lists_no_file_is_an_error_not_a_guess(main):
+    main.write("nfpm.yaml", "name: fpgas-online-cam\n")
+    git(main.path, "commit", "-q", "-am", "nfpm.yaml without contents")
+    done = version(main.path, check=False)
+    assert done.returncode != 0 and "lists no packaged file" in done.stderr
