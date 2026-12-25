@@ -335,3 +335,20 @@ def test_a_glob_that_matches_files_is_taken(main):
 
 def test_every_top_level_key_of_the_real_nfpm_yaml_is_known():
     assert version(ROOT, "--inputs", check=False).returncode == 0
+
+
+def test_a_double_star_glob_counts_a_file_at_the_top_of_its_folder(main):
+    # nfpm reads **/ as zero or more folders; git's plain pathspec reads it as one or more (review of PR 42, round 4)
+    main.write("af/x.json", "x\n")
+    main.write("af/sub/y.json", "y\n")
+    done = inputs_of(main, A + "  - src: \"af/**/*.json\"\n    dst: /usr/share/af/\n")
+    assert done.returncode == 0, done.stderr
+    main.commit("af/sub/y.json")
+    top = main.commit("af/x.json")
+    assert version(main.path, "--commit") == top
+
+
+def test_an_unread_section_says_so_and_how_to_go_on(main):
+    done = inputs_of(main, A + "rpm:\n  group: x\n")
+    assert done.returncode != 0
+    assert "rpm: is not read by packaging/deb-version.py" in done.stderr and "Teach the reader first" in done.stderr
