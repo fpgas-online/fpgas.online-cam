@@ -233,3 +233,48 @@ def test_an_nfpm_yaml_that_lists_no_file_is_an_error_not_a_guess(main):
     git(main.path, "commit", "-q", "-am", "nfpm.yaml without contents")
     done = version(main.path, check=False)
     assert done.returncode != 0 and "lists no packaged file" in done.stderr
+
+
+# Review of PR 42: nfpm.yaml is read strictly. A form the reader does not know is an error, never a file quietly left
+# out of the inputs (later changes to it would publish nothing).
+
+NFPM_HEAD = "name: fpgas-online-cam\narch: all\nversion: \"${VERSION}\"\n"
+
+
+def inputs_of(main, nfpm):
+    main.write("nfpm.yaml", NFPM_HEAD + nfpm)
+    git(main.path, "commit", "-q", "-am", "nfpm.yaml")
+    return version(main.path, "--inputs", check=False)
+
+
+@pytest.mark.parametrize("nfpm, taken", [
+    ("contents:\n  - src: a.sh # the tool\n    dst: /usr/local/bin/a\n", "a.sh"),
+    ("contents:\n  - dst: /usr/local/bin/b\n    src: b.sh\n    file_info:\n      mode: 0755\n", "b.sh"),
+    ("contents:\n  - src: 'c.sh'\n    dst: /c\n", "c.sh"),
+    ("contents:\n  - src: a.sh\n    dst: /a\nscripts:\n  postinstall: post.sh  # after\n", "post.sh"),
+    ("contents:\n  - src: a.sh\n    dst: /a\nchangelog: changelog.yml\n", "changelog.yml"),
+    ("contents:\n  - src: a.sh\n    dst: /a\n    type: config\n", "a.sh"),
+])
+def test_the_forms_nfpm_allows_are_read(main, nfpm, taken):
+    done = inputs_of(main, nfpm)
+    assert done.returncode == 0, done.stderr
+    assert taken in done.stdout.split()
+
+
+@pytest.mark.parametrize("nfpm, why", [
+    ("contents:\n  - {src: a.sh, dst: /a}\n", "src"),
+    ("contents:\n  - src: \"a b.sh\"\n    dst: /a\n", "src"),
+    ("contents:\n  - src: a.sh\n    dst: /a\noverrides:\n  deb:\n    scripts:\n      postinstall: deb-post.sh\n",
+     "overrides"),
+    ("contents:\n  - src: a.sh\n    dst: /a\ndeb:\n  scripts:\n    templates: templates\n", "templates"),
+    ("contents:\n  - src: a.sh\n    dst: /a\nscripts:\n  postupgrade: up.sh\n", "postupgrade"),
+])
+def test_a_form_the_reader_does_not_know_is_an_error_not_a_file_left_out(main, nfpm, why):
+    done = inputs_of(main, nfpm)
+    assert done.returncode != 0 and why in done.stderr and "nfpm.yaml" in done.stderr
+
+
+def test_an_annotated_tag_that_is_not_vx_y_is_not_a_series(main):
+    packaged = main.merge("gst-libcam.sh")
+    main.tag("v1-rc", packaged)  # not two-component: the repo's ruleset refuses it, and the version ignores it
+    assert version(main.path, "--series") == "v0.0" and version(main.path) == "0.0.post2"
