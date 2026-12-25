@@ -19,7 +19,7 @@ feed.** From this repository's [`gst-libcam.sh`](../gst-libcam.sh) and [`cam.ser
    (`clockoverlay`) drawn over the picture, with the zone the Pi keeps: `04:33:16 UTC`;
 4. publishes to `rtmp://<the Pi's default gateway>/pib/<the Pi's short name>`. The gateway is read from the
    route table (`ip -json route show default`, parsed with `jq`), not from a setting; `RTMP_DEST` in the
-   environment replaces the whole URL (`gst-libcam.sh` lines 15 and 66-84, read 2026-10-07).
+   environment replaces the whole URL (`gst-libcam.sh` at be6db4f, lines 15 and 106-124).
 
 Any other failure (the stream server restarting, say) is retried every second.
 
