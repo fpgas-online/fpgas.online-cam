@@ -240,7 +240,7 @@ def test_an_nfpm_yaml_that_lists_no_file_is_an_error_not_a_guess(main):
 # it cannot follow) is an error, never a file quietly left out of the inputs (a later change to it would publish
 # nothing).
 
-NFPM_HEAD = "name: fpgas-online-cam\narch: all\nversion: \"${VERSION}\"\ndescription: Camera config: lens, src: files\n"
+NFPM_HEAD = "name: fpgas-online-cam\narch: all\nversion: \"${VERSION}\"\ndescription: \"Camera config: lens, src: files\"\n"
 A = "contents:\n  - src: a.sh\n    dst: /a\n"
 
 
@@ -304,3 +304,10 @@ def test_an_annotated_tag_that_is_not_vx_y_is_not_a_series(main):
     packaged = main.merge("gst-libcam.sh")
     main.tag("v1-rc", packaged)  # not two-component: the repo's ruleset refuses it, and the version ignores it
     assert version(main.path, "--series") == "v0.0" and version(main.path) == "0.0.post2"
+
+
+def test_without_pyyaml_it_says_what_to_install(main):
+    # python3 -S leaves out the site packages, where python3-yaml lives
+    done = subprocess.run(["python3", "-S", str(SCRIPT), "--inputs"], capture_output=True, text=True,
+                          env={"DEB_VERSION_REPO": str(main.path), "PATH": "/usr/bin:/bin"})
+    assert done.returncode != 0 and "python3-yaml" in done.stderr

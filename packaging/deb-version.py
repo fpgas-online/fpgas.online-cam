@@ -42,26 +42,14 @@ REPO = Path(_REPO_OVERRIDE) if _REPO_OVERRIDE else _DEFAULT_REPO
 # What decides how the package is built, besides the files it packages.
 BUILD_INPUTS = ("nfpm.yaml", "packaging/deb-version.py", ".github/workflows/build-deb.yml")
 
-# nfpm.yaml is read line by line, strictly: a form this reader does not know is an error, never a file quietly
-# left out of the inputs (a later change to it would then publish nothing). It reads `src: <path>` in a `contents:`
-# item (first key or not), `<script>: <path>` directly under the top-level `scripts:`, and the top-level
-# `changelog: <path>`; a path is one word, quoted or not, and a trailing `# comment` is allowed.
-_PATH = r"""(?:'([^'\s]+)'|"([^"\s]+)"|([^\s'"#{}\[\],]+))"""
-_SRC = re.compile(r"^\s+(?:-\s+)?src:\s*" + _PATH + r"\s*$")
-_SCRIPT_KEYS = ("preinstall", "postinstall", "preremove", "postremove")
-_SCRIPT = re.compile(r"^  (" + "|".join(_SCRIPT_KEYS) + r"):\s*" + _PATH + r"\s*$")
-_CHANGELOG = re.compile(r"^changelog:\s*" + _PATH + r"\s*$")
-# Keys that name a file nfpm reads, anywhere: each such line must be one the reader took.
-_FILE_KEY = re.compile(r"(?:^|[\s{,-])(src|preinstall|postinstall|preremove|postremove|postupgrade|preupgrade|"
-                       r"pretrans|posttrans|templates|config|rules|changelog):(?:\s|$)")
-
-
-def _uncomment(line: str) -> str:
-    return re.sub(r"(^|\s)#.*$", "", line).rstrip()
-
-
-def _path(m: re.Match) -> str:
-    return next(g for g in m.groups()[-3:] if g)
+# nfpm.yaml is read as YAML (PyYAML; Debian's python3-yaml) and walked: every file it names is an input, whatever YAML
+# form names it. What this reader does not know is an error, never a file quietly left out of the inputs (a later change
+# to it would then publish nothing): overrides:, a packager section (deb:, rpm:, ...: scripts, templates and signing
+# keys live there), a script key or a contents type it does not know, and a path it cannot follow in git.
+SCRIPT_KEYS = ("preinstall", "postinstall", "preremove", "postremove")
+TYPES_WITH_FILE = (None, "", "config", "config|noreplace", "doc", "license", "readme", "tree")
+TYPES_WITHOUT_FILE = ("symlink", "dir", "ghost")  # a symlink's src is its target on the Pi, not a file here
+UNREAD = ("overrides", "deb", "rpm", "apk", "archlinux", "ipk")
 
 
 class VersionError(Exception):
@@ -83,36 +71,64 @@ def _git(*args: str) -> str:
         raise VersionError(f"git {' '.join(args)}: {exc.stderr.strip()}") from None
 
 
+def _path(where: str, value) -> str:
+    """A path nfpm.yaml names, as git can follow it: a string, relative, inside the repository, no ${VAR}."""
+    if not isinstance(value, str) or not value.strip():
+        raise VersionError(f"{where} is {value!r}, not a path")
+    if "${" in value or value.startswith("/") or ".." in Path(value).parts:
+        raise VersionError(f"{where} is {value!r}: packaging/deb-version.py follows only a path inside the "
+                           "repository, with no ${VAR}")
+    return value.removeprefix("./")
+
+
 def inputs() -> list[str]:
     """The paths whose change makes a new version: what nfpm.yaml packages, and BUILD_INPUTS."""
     nfpm = REPO / "nfpm.yaml"
     try:
-        lines = nfpm.read_text().splitlines()
+        import yaml
+    except ImportError:
+        raise VersionError("PyYAML is not installed: packaging/deb-version.py reads nfpm.yaml with it "
+                           "(apt-get install python3-yaml)") from None
+    try:
+        data = yaml.safe_load(nfpm.read_text())
     except OSError as exc:
         raise VersionError(f"cannot read {nfpm}: {exc}") from None
-    found, section = [], None
-    for number, raw in enumerate(lines, 1):
-        line = _uncomment(raw)
-        if not line.strip():
+    except yaml.YAMLError as exc:
+        raise VersionError(f"{nfpm} is not valid YAML: {exc}") from None
+    if not isinstance(data, dict):
+        raise VersionError(f"{nfpm} is not a YAML mapping")
+    for key in UNREAD:
+        if key in data:
+            raise VersionError(f"{nfpm}: {key}: is not read by packaging/deb-version.py; the files it names would "
+                               "not make a new version. Teach the reader first.")
+    found = []
+    contents = data.get("contents", [])
+    if not isinstance(contents, list):
+        raise VersionError(f"{nfpm}: contents is {type(contents).__name__}, not a list")
+    for n, item in enumerate(contents, 1):
+        where = f"{nfpm}: contents item {n}"
+        if not isinstance(item, dict):
+            raise VersionError(f"{where} is {item!r}, not a mapping")
+        kind = item.get("type")
+        if kind in TYPES_WITHOUT_FILE:
             continue
-        if not line[0].isspace():
-            section = line.split(":", 1)[0].strip()
-            if section == "overrides":
-                raise VersionError(f"{nfpm}:{number}: overrides: is not read by packaging/deb-version.py; the files "
-                                   "it names would not make a new version. Teach the reader first.")
-        if section == "contents" and (m := _SRC.match(line)):
-            found.append(_path(m))
-        elif section == "scripts" and (m := _SCRIPT.match(line)):
-            found.append(_path(m))
-        elif m := _CHANGELOG.match(line):
-            found.append(_path(m))
-        elif key := _FILE_KEY.search(line):
-            raise VersionError(f"{nfpm}:{number}: {raw.strip()!r} names a file ({key.group(1)}:) in a form "
-                               "packaging/deb-version.py does not read; it would be left out of the inputs, and a "
-                               "later change to it would publish nothing. Write it as the reader takes it, or teach "
-                               "the reader.")
+        if kind not in TYPES_WITH_FILE:
+            raise VersionError(f"{where} has type {kind!r}, which packaging/deb-version.py does not know")
+        if "src" not in item:
+            raise VersionError(f"{where} has no src")
+        found.append(_path(f"{where} src", item["src"]))
+    scripts = data.get("scripts", {})
+    if not isinstance(scripts, dict):
+        raise VersionError(f"{nfpm}: scripts is {type(scripts).__name__}, not a mapping")
+    for key, value in scripts.items():
+        if key not in SCRIPT_KEYS:
+            raise VersionError(f"{nfpm}: scripts: {key} is not a script key packaging/deb-version.py knows "
+                               f"({', '.join(SCRIPT_KEYS)})")
+        found.append(_path(f"{nfpm}: scripts: {key}", value))
+    if "changelog" in data:
+        found.append(_path(f"{nfpm}: changelog", data["changelog"]))
     if not found:
-        raise VersionError(f"{nfpm} lists no packaged file (no `- src:` line): the inputs cannot be told")
+        raise VersionError(f"{nfpm} lists no packaged file (no contents src): the inputs cannot be told")
     return sorted(set(found) | set(BUILD_INPUTS))
 
 
