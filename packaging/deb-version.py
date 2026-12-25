@@ -138,12 +138,18 @@ def inputs() -> list[str]:
     if not found:
         raise VersionError(f"{nfpm} lists no packaged file (no contents src): the inputs cannot be told")
     for path in found:
-        # git matches globs in a pathspec as nfpm does (*, ?, [..]), but not {a,b}, $VAR or a stray newline: a path
-        # git finds no file for would never make a new version.
-        if not _git("ls-files", "--", path):
+        # With :(glob), git matches *, ?, [..] and **/ as nfpm does (** is zero or more folders), but not {a,b},
+        # $VAR or a stray newline: a path git finds no file for would never make a new version.
+        if not _git("ls-files", "--", _pathspec(path)):
             raise VersionError(f"{nfpm} names {path!r}, which matches no file git has: packaging/deb-version.py "
                                "could not see a change to it.")
     return sorted(set(found) | set(BUILD_INPUTS))
+
+
+def _pathspec(path: str) -> str:
+    """`path` as git should match it: globs as nfpm reads them (git's plain pathspec reads **/ as one or more
+    folders, nfpm as zero or more)."""
+    return ":(glob)" + path
 
 
 def version_commit() -> str:
@@ -155,7 +161,7 @@ def version_commit() -> str:
             "and `git describe` of it); in a shallow clone it could look like a downgrade. Fix: use a full "
             "clone (`git fetch --unshallow`), or set `fetch-depth: 0` on the checkout step."
         )
-    commit = _git("log", "-1", "--first-parent", "--format=%H", "HEAD", "--", *inputs())
+    commit = _git("log", "-1", "--first-parent", "--format=%H", "HEAD", "--", *map(_pathspec, inputs()))
     if not commit:
         raise VersionError(f"no commit on HEAD's first-parent line changes any of {', '.join(inputs())}")
     return commit
