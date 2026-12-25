@@ -18,7 +18,9 @@ name: Build and publish deb
 # Gated on CI: triggered when the "CI" workflow (shellcheck, the unit tests and
 # the end-to-end test) completes for main, and the publish step only runs when
 # that run succeeded, so a red commit never reaches the release. push:tags is
-# for cutting a new series directly, and workflow_dispatch for manual re-runs:
+# for cutting a new series directly (a tag on a commit that changed no
+# packaged file publishes nothing, and creates no release, until the next
+# merge that does), and workflow_dispatch for manual re-runs:
 # both first look up that CI passed on the same commit on main, and fail when
 # it did not.
 #
@@ -33,11 +35,6 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
-
-# One build at a time, so two of them never race to upload one file name.
-concurrency:
-  group: build-deb
-  cancel-in-progress: false
 
 permissions:
   contents: write # to create/update the current series GitHub Release
@@ -125,11 +122,14 @@ jobs:
           fi
           # Every asset name, page by page (a rolling release grows past 100).
           ID="$(gh release view "$SERIES" --json databaseId --jq .databaseId)"
+          COMMIT="$(python3 packaging/deb-version.py --commit)"
           ASSETS="$(gh api --paginate "repos/$GH_REPO/releases/$ID/assets?per_page=100" --jq '.[].name')"
           if grep -qxF "$NAME" <<<"$ASSETS"; then
-            echo "Not published: $NAME is already on release $SERIES (this commit changed no packaged file since $(python3 packaging/deb-version.py --commit))."
+            echo "Not published: $NAME is already on release $SERIES (the version of $COMMIT, the last commit that changed a packaged file)."
             exit 0
           fi
-          # No --clobber: a name that appeared since the look above fails here, loud.
+          # No --clobber: a name that appeared since the look above (another
+          # build of the same version, e.g. a re-run at the same time) fails
+          # here, loud; builds of different versions do not touch each other.
           gh release upload "$SERIES" "$DEB"
           echo "Published to release $SERIES: $NAME"
