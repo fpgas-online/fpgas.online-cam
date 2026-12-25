@@ -1,0 +1,221 @@
+"""The package version comes from the last commit on main that changed what the package is built from (issue 41).
+
+A merge that changes only docs, tests or CI gets the version that is already published, so build-deb.yml publishes
+nothing for it; a merge that changes a packaged file gets a new one. Each test builds a real git history the way main
+grows (a vX.Y tag, then pull requests merged with merge commits) and runs the real packaging/deb-version.py on it:
+
+    uv run --no-project --with pytest pytest tests/test_deb_version.py
+"""
+
+import pathlib
+import re
+import shutil
+import subprocess
+
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "packaging" / "deb-version.py"
+
+# What nfpm.yaml packages today, and what decides how it is built. If nfpm.yaml gains a file, the script picks it up
+# from nfpm.yaml; this list is here so that a change to the parsing cannot quietly drop one.
+PACKAGED = ["gst-libcam.sh", "gst-libcam-yt.sh", "cam-lens.py", "af/ov5647.json", "cam.service", "postinstall.sh"]
+BUILD = ["nfpm.yaml", "packaging/deb-version.py", ".github/workflows/build-deb.yml"]
+NOT_PACKAGED = ["docs/camera.md", "README.md", "tests/test_source_select.py", ".github/workflows/ci.yml",
+                "CLAUDE.md"]
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def version(repo, *args, check=True):
+    done = subprocess.run(["python3", str(SCRIPT), *args], capture_output=True, text=True,
+                          env={"DEB_VERSION_REPO": str(repo), "PATH": "/usr/bin:/bin"})
+    if check:
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+    return done
+
+
+class Main:
+    """A repository whose main grows by merge commits, as fpgas.online-cam's does."""
+
+    def __init__(self, path):
+        self.path = path
+        path.mkdir(parents=True)
+        git(path, "init", "-q", "-b", "main")
+        git(path, "config", "user.email", "test@example.invalid")
+        git(path, "config", "user.name", "test")
+        git(path, "config", "commit.gpgsign", "false")
+        git(path, "config", "tag.gpgsign", "false")
+        for name in PACKAGED + BUILD + NOT_PACKAGED:
+            self.write(name, "first\n")
+        shutil.copy(ROOT / "nfpm.yaml", path / "nfpm.yaml")
+        git(path, "add", "-A")
+        git(path, "commit", "-q", "-m", "root")
+        self.n = 0
+
+    def write(self, name, text):
+        (self.path / name).parent.mkdir(parents=True, exist_ok=True)
+        (self.path / name).write_text(text)
+
+    def merge(self, *names):
+        """A pull request changing `names`, merged with a merge commit; the merge's id."""
+        self.n += 1
+        branch = f"pr-{self.n}"
+        git(self.path, "checkout", "-q", "-b", branch)
+        for name in names:
+            self.write(name, f"change {self.n}\n")
+            git(self.path, "add", name)
+            git(self.path, "commit", "-q", "-m", f"change {name}")
+        git(self.path, "checkout", "-q", "main")
+        git(self.path, "merge", "-q", "--no-ff", "-m", f"Merge {branch}", branch)
+        return git(self.path, "rev-parse", "HEAD")
+
+    def commit(self, *names):
+        """A commit straight on main (no merge); its id."""
+        self.n += 1
+        for name in names:
+            self.write(name, f"direct {self.n}\n")
+            git(self.path, "add", name)
+        git(self.path, "commit", "-q", "-m", f"direct {self.n}")
+        return git(self.path, "rev-parse", "HEAD")
+
+    def tag(self, name, ref="HEAD"):
+        git(self.path, "tag", "-a", name, "-m", name, ref)
+
+    def describe(self, ref):
+        """What the old script gave at `ref`: vX.Y-N-g... -> X.Y.postN."""
+        m = re.fullmatch(r"v(.+)-(\d+)-g[0-9a-f]+", git(self.path, "describe", "--tags", "--long", "--match",
+                                                      "v[0-9]*", ref))
+        return m.group(1) if m.group(2) == "0" else f"{m.group(1)}.post{m.group(2)}"
+
+
+@pytest.fixture
+def main(tmp_path):
+    repo = Main(tmp_path / "cam")
+    repo.tag("v0.0")
+    return repo
+
+
+def test_a_docs_only_merge_gets_the_version_already_published(main):
+    packaged = main.merge("gst-libcam.sh")
+    before = version(main.path)
+    assert before == main.describe(packaged) == "0.0.post2"  # the branch commit and the merge
+    main.merge("docs/camera.md")
+    assert version(main.path) == before
+    assert version(main.path, "--commit") == packaged
+
+
+def test_a_merge_that_changes_a_packaged_file_gets_a_new_higher_version(main):
+    main.merge("gst-libcam.sh")
+    main.merge("docs/camera.md")
+    before = version(main.path)
+    merged = main.merge("cam.service")
+    after = version(main.path)
+    assert after == main.describe(merged) == "0.0.post6" and after != before
+    assert version(main.path, "--commit") == merged
+
+
+def test_the_version_of_a_packaged_change_is_what_the_old_script_gave_so_it_stays_above_every_published_one(main):
+    # the old script versioned HEAD; for a merge that changes a packaged file HEAD is the version's commit, so the
+    # new version is the one the old script would have given, above all the HEAD versions published before it
+    for names in (["docs/camera.md"], ["README.md"], ["tests/test_source_select.py"]):
+        main.merge(*names)
+    published_by_old = main.describe("HEAD")
+    merged = main.merge("gst-libcam-yt.sh")
+    assert version(main.path) == main.describe(merged)
+    assert int(version(main.path).rsplit("post", 1)[1]) > int(published_by_old.rsplit("post", 1)[1])
+
+
+@pytest.mark.parametrize("name", PACKAGED + BUILD)
+def test_each_packaged_file_and_each_build_input_gives_a_new_version(main, name):
+    main.merge("README.md")
+    before = version(main.path)
+    merged = main.merge(name)
+    assert version(main.path, "--commit") == merged and version(main.path) != before
+
+
+@pytest.mark.parametrize("name", NOT_PACKAGED)
+def test_docs_tests_and_ci_give_no_new_version(main, name):
+    packaged = main.merge("cam-lens.py")
+    main.merge(name)
+    assert version(main.path, "--commit") == packaged
+
+
+def test_a_file_nfpm_yaml_gains_counts_from_then_on(main):
+    # a new packaged file is added in the same change as its nfpm.yaml line; later changes to it give new versions
+    nfpm = (main.path / "nfpm.yaml").read_text()
+    main.write("nfpm.yaml", nfpm.replace("contents:\n", "contents:\n  - src: new-tool.sh\n"
+                                          "    dst: /usr/local/bin/new-tool.sh\n", 1))
+    main.write("new-tool.sh", "one\n")
+    git(main.path, "add", "nfpm.yaml", "new-tool.sh")
+    git(main.path, "commit", "-q", "-m", "package new-tool.sh")
+    main.merge("docs/camera.md")
+    merged = main.merge("new-tool.sh")
+    assert version(main.path, "--commit") == merged
+
+
+def test_a_commit_straight_on_main_counts_like_a_merge(main):
+    main.merge("docs/camera.md")
+    direct = main.commit("af/ov5647.json")
+    main.commit("README.md")
+    assert version(main.path, "--commit") == direct
+    assert version(main.path) == main.describe(direct)
+
+
+def test_a_change_made_on_a_branch_counts_at_its_merge_not_at_the_branch_commit(main):
+    # only main's first-parent line is versioned: the merge, which is what CI tested and build-deb builds
+    merged = main.merge("gst-libcam.sh", "docs/camera.md")
+    assert version(main.path, "--commit") == merged
+    assert git(main.path, "rev-list", "--first-parent", "HEAD").splitlines()[0] == merged
+
+
+def test_the_series_is_the_tag_of_the_versions_commit(main):
+    packaged = main.merge("gst-libcam.sh")
+    main.merge("docs/camera.md")
+    main.tag("v0.1")  # a new series cut on a docs-only commit: nothing to publish to it yet
+    assert version(main.path) == main.describe(packaged)
+    assert version(main.path, "--series") == "v0.0"
+    merged = main.merge("cam.service")
+    assert version(main.path) == "0.1.post2" == main.describe(merged)
+    assert version(main.path, "--series") == "v0.1"
+
+
+def test_at_a_tag_on_a_packaged_change_the_version_is_the_series(main):
+    main.merge("gst-libcam.sh")
+    main.tag("v0.1")
+    assert version(main.path) == "0.1" and version(main.path, "--series") == "v0.1"
+
+
+def test_explain_says_which_commit_and_why(main):
+    packaged = main.merge("gst-libcam.sh")
+    main.merge("docs/camera.md")
+    explained = version(main.path, "--explain")
+    assert f"commit {packaged}" in explained
+    assert "version 0.0.post2" in explained and "series v0.0" in explained
+    assert "gst-libcam.sh" in explained and "nfpm.yaml" in explained
+
+
+def test_the_inputs_are_what_the_real_nfpm_yaml_packages_and_each_exists():
+    listed = version(ROOT, "--inputs").splitlines()
+    assert sorted(listed) == sorted(PACKAGED + BUILD)
+    for name in listed:
+        assert (ROOT / name).exists(), name
+
+
+def test_a_shallow_clone_is_refused(main, tmp_path):
+    main.merge("gst-libcam.sh")
+    main.merge("docs/camera.md")
+    shallow = tmp_path / "shallow"
+    subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{main.path}", str(shallow)], check=True)
+    done = version(shallow, check=False)
+    assert done.returncode != 0 and "shallow" in done.stderr
+
+
+def test_with_no_series_tag_it_is_an_error_not_a_guess(tmp_path):
+    repo = Main(tmp_path / "untagged")
+    repo.merge("gst-libcam.sh")
+    done = version(repo.path, check=False)
+    assert done.returncode != 0 and "vX.Y" in done.stderr
