@@ -266,7 +266,7 @@ def inputs_of(main, nfpm):
     ("contents:\n  - src: >-\n      e.sh\n    dst: /e\n", "e.sh"),
     ("contents:\n  - \"src\": f.sh\n    dst: /f\n", "f.sh"),
     ("contents:\n  - src : g.sh\n    dst: /g\n", "g.sh"),
-    ("tool: &t h.sh\ncontents:\n  - src: *t\n    dst: /h\n", "h.sh"),
+    ("contents:\n  - src: &t h.sh\n    dst: /h\n  - src: *t\n    dst: /h2\n", "h.sh"),
     ("contents:\n- src: i.sh\n  dst: /i\n", "i.sh"),
     ("contents:\n  - src: \"j k.sh\"\n    dst: /j\n", "j k.sh"),
     ("contents:\n  - src: l.sh\n    dst: /l\n    type: config\n", "l.sh"),

@@ -50,6 +50,11 @@ SCRIPT_KEYS = ("preinstall", "postinstall", "preremove", "postremove")
 TYPES_WITH_FILE = (None, "", "config", "config|noreplace", "doc", "license", "readme", "tree")
 TYPES_WITHOUT_FILE = ("symlink", "dir", "ghost")  # a symlink's src is its target on the Pi, not a file here
 UNREAD = ("overrides", "deb", "rpm", "apk", "archlinux", "ipk")
+# Top-level keys that name no file. Any key that is neither one of these, one read below (contents, scripts,
+# changelog) nor in UNREAD is an error: a key a newer nfpm adds might name a file.
+PLAIN_KEYS = ("name", "arch", "platform", "version", "version_schema", "version_metadata", "epoch", "prerelease",
+              "release", "section", "priority", "maintainer", "description", "vendor", "homepage", "license",
+              "replaces", "provides", "depends", "recommends", "suggests", "conflicts", "umask", "mtime")
 
 
 class VersionError(Exception):
@@ -97,10 +102,13 @@ def inputs() -> list[str]:
         raise VersionError(f"{nfpm} is not valid YAML: {exc}") from None
     if not isinstance(data, dict):
         raise VersionError(f"{nfpm} is not a YAML mapping")
-    for key in UNREAD:
-        if key in data:
+    for key in data:
+        if key in UNREAD:
             raise VersionError(f"{nfpm}: {key}: is not read by packaging/deb-version.py; the files it names would "
                                "not make a new version. Teach the reader first.")
+        if key not in PLAIN_KEYS + ("contents", "scripts", "changelog"):
+            raise VersionError(f"{nfpm}: {key}: is a key packaging/deb-version.py does not know; it might name a "
+                               "file. Teach the reader first.")
     found = []
     contents = data.get("contents", [])
     if not isinstance(contents, list):
@@ -129,6 +137,12 @@ def inputs() -> list[str]:
         found.append(_path(f"{nfpm}: changelog", data["changelog"]))
     if not found:
         raise VersionError(f"{nfpm} lists no packaged file (no contents src): the inputs cannot be told")
+    for path in found:
+        # git matches globs in a pathspec as nfpm does (*, ?, [..]), but not {a,b}, $VAR or a stray newline: a path
+        # git finds no file for would never make a new version.
+        if not _git("ls-files", "--", path):
+            raise VersionError(f"{nfpm} names {path!r}, which matches no file git has: packaging/deb-version.py "
+                               "could not see a change to it.")
     return sorted(set(found) | set(BUILD_INPUTS))
 
 
