@@ -244,9 +244,17 @@ NFPM_HEAD = "name: fpgas-online-cam\narch: all\nversion: \"${VERSION}\"\ndescrip
 A = "contents:\n  - src: a.sh\n    dst: /a\n"
 
 
+# The files the nfpm.yaml variants below name: each input must be a file git has.
+NAMED = ["a.sh", "b.sh", "c.sh", "d.sh", "e.sh", "f.sh", "g.sh", "h.sh", "i.sh", "j k.sh", "l.sh", "m/one", "m/two",
+         "post.sh", "pre.sh", "changelog.yml", "x.sh", "tool.sh", "more.sh"]
+
+
 def inputs_of(main, nfpm):
+    for name in NAMED:
+        main.write(name, name + "\n")
     main.write("nfpm.yaml", NFPM_HEAD + nfpm)
-    git(main.path, "commit", "-q", "-am", "nfpm.yaml")
+    git(main.path, "add", "-A")
+    git(main.path, "commit", "-q", "-m", "nfpm.yaml")
     return version(main.path, "--inputs", check=False)
 
 
@@ -291,7 +299,13 @@ def test_a_symlinks_target_is_not_an_input(main):
     (A + "  - src: ../x.sh\n    dst: /x\n", "../x.sh"),
     (A + "  - dst: /x\n", "no src"),
     (A + "  - src: [x.sh]\n    dst: /x\n", "src"),
-    ("contents: a.sh\n", "contents"),
+    ("contents: a.sh\n", "not a list"),
+    (A + "  - src: \"{tool,more}.sh\"\n    dst: /t\n", "{tool,more}.sh"),
+    (A + "  - src: $TOOL\n    dst: /t\n", "$TOOL"),
+    (A + "  - src: |\n      tool.sh\n    dst: /t\n", "tool.sh"),
+    (A + "  - src: gone.sh\n    dst: /g\n", "gone.sh"),
+    (A + "srpm:\n  scripts:\n    pre: x.sh\n", "srpm"),
+    (A + "foo: bar\n", "foo"),
     ("contents:\n  - src: a.sh\n  dst: [\n", "YAML"),
 ])
 def test_what_the_reader_does_not_know_is_an_error_not_a_file_left_out(main, nfpm, why):
@@ -311,3 +325,13 @@ def test_without_pyyaml_it_says_what_to_install(main):
     done = subprocess.run(["python3", "-S", str(SCRIPT), "--inputs"], capture_output=True, text=True,
                           env={"DEB_VERSION_REPO": str(main.path), "PATH": "/usr/bin:/bin"})
     assert done.returncode != 0 and "python3-yaml" in done.stderr
+
+
+def test_a_glob_that_matches_files_is_taken(main):
+    done = inputs_of(main, "contents:\n  - src: \"[a-c].sh\"\n    dst: /usr/local/bin/\n")
+    assert done.returncode == 0, done.stderr
+    assert "[a-c].sh" in done.stdout.splitlines()
+
+
+def test_every_top_level_key_of_the_real_nfpm_yaml_is_known():
+    assert version(ROOT, "--inputs", check=False).returncode == 0
