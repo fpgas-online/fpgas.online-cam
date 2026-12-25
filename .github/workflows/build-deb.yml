@@ -79,6 +79,10 @@ jobs:
           fi
           echo "$passed"
 
+      # deb-version.py reads nfpm.yaml with PyYAML.
+      - name: Install python3-yaml
+        run: sudo apt-get install -y python3-yaml
+
       - name: Install nfpm
         env:
           GH_TOKEN: ${{ github.token }}
@@ -125,7 +129,7 @@ jobs:
           COMMIT="$(python3 packaging/deb-version.py --commit)"
           ASSETS="$(gh api --paginate "repos/$GH_REPO/releases/$ID/assets?per_page=100" --jq '.[].name')"
           if grep -qxF "$NAME" <<<"$ASSETS"; then
-            echo "Not published: $NAME is already on release $SERIES (the version of $COMMIT, the last commit that changed a packaged file)."
+            echo "Not published: $NAME is already on release $SERIES (the version of $COMMIT, the last commit that changed what the package is built from)."
             exit 0
           fi
           # No --clobber: a name that appeared since the look above (another
