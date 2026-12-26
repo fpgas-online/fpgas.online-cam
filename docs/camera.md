@@ -46,7 +46,8 @@ the floor on fragment length, and the player starts three fragments behind the n
 second and a 900 ms server fragment bring that to about 4 seconds. Both measurements read the clock in the
 picture, which shows whole seconds, so each reading is the delay plus up to one second. At welland on
 2026-12-24 (UTC), 19 Chrome readings of the board page's slower view (this HLS player) ran 3.8 to 4.7 s
-over ten minutes. This repository's CI latency job read 4.45 to 4.84 s on 2026-12-25 (UTC), in a container.
+over ten minutes. The [CI latency job](https://github.com/fpgas-online/fpgas.online-cam/blob/main/.github/workflows/ci.yml)
+of fpgas.online-cam read 4.45 to 4.84 s on 2026-12-25 (UTC), in a container.
 Both fit a steady delay of about 4 s. The WebRTC path above is separate.
 
 ## Which Pis have a camera
