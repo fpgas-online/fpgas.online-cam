@@ -42,9 +42,10 @@ the Pi, `journalctl -u fpgas-cam` shows the pipeline's own messages.
 
 Latency is a deliberate trade. nginx-rtmp can only cut an HLS fragment at a keyframe, so the GOP length is
 the floor on fragment length, and the player starts three fragments behind the newest. A 60-frame GOP at
-6 fps meant 10-second fragments and about 40 seconds glass-to-glass (measured 2026-08-30); one keyframe per
-second plus a 900 ms server fragment brings that to roughly 5 seconds (header comment of `gst-libcam.sh`,
-main 4e75e21, read 2026-10-07). The WebRTC path above is separate.
+6 fps meant 10-second fragments and about 40 seconds glass-to-glass (measured 2026-08-30). One keyframe per
+second and a 900 ms server fragment bring that to about 4 to 5 seconds. At welland on 2026-12-24 the slower
+view stayed 3.8 to 4.5 s behind for ten minutes, in Chrome. This repository's CI latency job gave 4.45 to
+4.84 s on 2026-12-25, in a container. The WebRTC path above is separate.
 
 ## Which Pis have a camera
 
