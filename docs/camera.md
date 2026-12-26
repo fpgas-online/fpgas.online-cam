@@ -1,7 +1,7 @@
 # The camera on a Pi host
 
 **You operate the fleet and want to know how a Pi's camera reaches the board's page, to fix or change a
-feed.** From this repository's [`gst-libcam.sh`](../gst-libcam.sh) and [`cam.service`](../cam.service) (main
+feed.** From fpgas.online-cam's [`gst-libcam.sh`](../gst-libcam.sh) and [`cam.service`](../cam.service) (main
 0c974d5) and the gateway roles `stream_server` and `webrtc` in
 [fpgas.online-infra](https://github.com/fpgas-online/fpgas.online-infra) (main, read 2026-10-07).
 
@@ -43,12 +43,13 @@ the Pi, `journalctl -u fpgas-cam` shows the pipeline's own messages.
 Latency is a deliberate trade. nginx-rtmp can only cut an HLS fragment at a keyframe, so the GOP length is
 the floor on fragment length, and the player starts three fragments behind the newest. A 60-frame GOP at
 6 fps meant 10-second fragments and about 40 seconds glass-to-glass (measured 2026-08-30). One keyframe per
-second and a 900 ms server fragment bring that to about 4 seconds. Both measurements read the clock in the
-picture, which shows whole seconds, so each reading is the delay plus up to one second. At welland on
-2026-12-24 (UTC), 19 Chrome readings of the board page's slower view (this HLS player) ran 3.8 to 4.7 s
-over ten minutes. The [CI latency job](https://github.com/fpgas-online/fpgas.online-cam/blob/main/.github/workflows/ci.yml)
-of fpgas.online-cam read 4.45 to 4.84 s on 2026-12-25 (UTC), in a container.
-Both fit a steady delay of about 4 s. The WebRTC path above is separate.
+second and a 900 ms server fragment bring that to about 4 seconds. The board page shows this HLS player as
+its slower view, behind **rewind**; its fast view is WebRTC. At welland on 2026-12-24 (UTC), 19 Chrome
+readings of the slower view ran 3.8 to 4.7 s over ten minutes. The
+[CI latency job](https://github.com/fpgas-online/fpgas.online-cam/blob/main/.github/workflows/ci.yml) of
+fpgas.online-cam read 4.45 to 4.84 s on 2026-12-25 (UTC), in a container. Both read the clock in the picture,
+which shows whole seconds, so each reading is the delay plus up to one second. Together they fit a steady
+delay of about 4 s. The WebRTC path above is separate.
 
 ## Which Pis have a camera
 
