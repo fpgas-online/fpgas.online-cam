@@ -18,7 +18,7 @@ Provides the camera capture pipeline that streams live video from Raspberry Pi c
 
 ## Lens motor (autofocus cameras)
 
-Some boards carry an OV5647 module with a lens motor (the Acorn hosts at Welland), others the fixed-focus
+Some boards carry an OV5647 module with a lens motor (the Acorn hosts), others the fixed-focus
 module. Every Pi boots the same image and `config.txt`, and cameras get swapped, so the stream finds out for
 itself at every start, on the Pi, and keeps no per-board focus setting anywhere:
 
@@ -120,7 +120,7 @@ apt install fpgas-online-cam
 systemctl enable --now fpgas-cam.service
 ```
 
-This is normally handled by the [fpgas.online-infra](https://github.com/fpgas-online/fpgas.online-infra) Ansible `cam/pi` role.
+This is normally handled by the [fpgas.online-infra](https://github.com/fpgas-online/fpgas.online-infra) Ansible `cam_pi` role.
 
 ## Dependencies
 
@@ -136,7 +136,7 @@ This is normally handled by the [fpgas.online-infra](https://github.com/fpgas-on
 
 ## Related Repos
 
-- [fpgas.online-infra](https://github.com/fpgas-online/fpgas.online-infra) -- Ansible deployment (cam/pi and cam/stream-server roles)
+- [fpgas.online-infra](https://github.com/fpgas-online/fpgas.online-infra) -- Ansible deployment (the `cam_pi`, `stream_server` and `webrtc` roles)
 - [apt](https://github.com/fpgas-online/apt) -- APT package repository hosting the deb
 
 ## License

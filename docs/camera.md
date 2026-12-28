@@ -2,7 +2,7 @@
 
 **You operate the fleet and want to know how a Pi's camera reaches the board's page, to fix or change a
 feed.** From fpgas.online-cam's [`gst-libcam.sh`](../gst-libcam.sh) and [`cam.service`](../cam.service) (main
-0c974d5) and the gateway roles `stream_server` and `webrtc` in
+7f23b8c) and the gateway roles `stream_server` and `webrtc` in
 [fpgas.online-infra](https://github.com/fpgas-online/fpgas.online-infra) (main, read 2026-10-07).
 
 ## On the Pi
@@ -35,8 +35,10 @@ definition (`stream_server`, `live-hls.conf.j2`, infra main, read 2026-10-07). T
 playlist, and each also offers the direct URL for a desktop player, `vlc https://<domain>/live/pi<N>.m3u8`
 (from the earlier docs page, not re-checked).
 
-On the gateway, `systemctl status nginx mediamtx` and `journalctl -u nginx` show whether a stream arrives; on
-the Pi, `journalctl -u fpgas-cam` shows the pipeline's own messages.
+On the gateway, `systemctl status nginx-rtmp mediamtx` and `sudo journalctl -u nginx-rtmp` show whether a stream
+arrives; without `sudo`, journalctl prints "No entries"
+([run on the welland gateway](https://github.com/fpgas-online/fpgas.online-docs/issues/254#issuecomment-8142521076)).
+On the Pi, `journalctl -u fpgas-cam` shows the pipeline's own messages.
 
 ## Latency
 
@@ -44,10 +46,12 @@ Latency is a deliberate trade. nginx-rtmp can only cut an HLS fragment at a keyf
 the floor on fragment length, and the player starts three fragments behind the newest. A 60-frame GOP at
 6 fps meant 10-second fragments and about 40 seconds glass-to-glass (measured 2026-08-30). One keyframe per
 second and a 900 ms server fragment bring that to about 4 seconds. The board page shows this HLS player as
-its slower view, behind **rewind**; its fast view is WebRTC. At welland on 2026-12-24 (UTC), 19 Chrome
-readings of the slower view ran 3.8 to 4.7 s over ten minutes. The
+its slower view, behind **rewind**; its fast view is WebRTC. At welland on 2026-12-24 (UTC), 8 Chrome
+readings of the slower view ran 3.8 to 4.5 s over ten minutes
+([the record](https://github.com/fpgas-online/fpgas.online-docs/issues/254#issuecomment-8142349282)). The
 [CI latency job](https://github.com/fpgas-online/fpgas.online-cam/blob/main/.github/workflows/ci.yml) of
-fpgas.online-cam read 4.45 to 4.84 s on 2026-12-25 (UTC), in a container. Both read the clock in the picture,
+fpgas.online-cam read 3.51 to 4.55 s in two runs on 2026-12-25 (UTC), with medians of 4.02 and 3.98 s
+([run 51845422814](https://github.com/fpgas-online/fpgas.online-cam/actions/runs/51845422814), [run 51846385554](https://github.com/fpgas-online/fpgas.online-cam/actions/runs/51846385554)), in a container. Both read the clock in the picture,
 which shows whole seconds, so each reading is the delay plus up to one second. Together they fit a steady
 delay of about 4 s. The WebRTC path above is separate.
 
