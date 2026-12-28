@@ -10,8 +10,9 @@ Pi's wall clock (`clockoverlay`), which is what these tests read back.
 
 `.github/workflows/ci.yml` builds `tests/ci/Dockerfile` and runs
 `tests/ci/e2e.py`, which starts an unprivileged nginx-rtmp (`tests/ci/nginx.conf`
-mirrors the infra repo's `pib.conf.j2` / `live-hls.conf.j2` -- keep them in
-step), runs the real `gst-libcam.sh` with `CAM_SRC=videotestsrc` and
+follows the infra repo's `pib.conf.j2` / `live-hls.conf.j2` -- keep them in
+step -- except the playlist length: `hls_playlist_length 60s` here (line 40), `600s` in `pib.conf.j2`
+(line 45)), runs the real `gst-libcam.sh` with `CAM_SRC=videotestsrc` and
 `RTMP_DEST=rtmp://127.0.0.1:11935/pib/test`, opens `tests/ci/player.html`
 (the site's video.js 8.4.0) in real Google Chrome and fails if the median
 measured latency exceeds `--max-latency` (8 s; it measures ~4.5 s, and 32 s
@@ -27,7 +28,9 @@ Locally, with docker:
     docker run --rm -v "$PWD:/src:ro" fpgas-cam-e2e uv run --no-project tests/ci/e2e.py
 
 (Add `--network host` to both if containers on your machine have no DNS.)
-Everything binds 127.0.0.1:18080 (http) and :11935 (rtmp).
+nginx listens on 127.0.0.1:18080 (http) and 127.0.0.1:11935 (rtmp) (`tests/ci/nginx.conf`); mediamtx on
+127.0.0.1:18889 (WHEP) and 127.0.0.1:19997 (its API), and its WebRTC media on :18189, UDP and TCP, on
+every address of the container (`tests/ci/mediamtx.yml`).
 
 The image installs Google Chrome stable (Google's deb, amd64 and arm64) and
 the tool logs its version. Do not substitute a Chromium build: Playwright's
@@ -48,15 +51,16 @@ Google Chrome and tesseract (`CHROME=/path/to/chrome` if it is not
 names (UTC on the fleet); the Pis and the viewer must both be NTP-synced.
 Besides the OCR'd glass-to-glass figure it prints
 `newest_listed_fragment_age_s`, the structural part video.js can see: the
-age of the newest fragment in the playlist (`hls_fragment_naming system`
-puts the open time in the name). The difference between the two is the
+time since the newest fragment in the playlist closed (`hls_fragment_naming system`
+puts the open time in the name, and the tool takes off the fragment's duration). The difference between the two is the
 camera->server leg (well under 1 s on both Pi 4 and Pi 5, measured
 2026-08-30).
 
 To check the Pi -> server leg alone, decode the first frame of the newest
-segment on a Pi and compare its clock with the segment name:
+segment on a Pi and compare its clock with the segment name (`<gateway>` is the gateway's address on the
+Pi network):
 
-    curl --resolve tinytapeout.fpgas.online:443:10.21.0.1 -O https://tinytapeout.fpgas.online/live/<newest>.ts
+    curl --resolve tinytapeout.fpgas.online:443:<gateway> -O https://tinytapeout.fpgas.online/live/<newest>.ts
     gst-launch-1.0 filesrc location=<newest>.ts ! tsdemux ! h264parse ! openh264dec \
         ! videoconvert ! video/x-raw,format=RGB ! pngenc snapshot=true ! filesink location=frame0.png
 
@@ -64,7 +68,7 @@ segment on a Pi and compare its clock with the segment name:
 ## WHEP (WebRTC) leg
 
 `tests/ci/e2e.py` also runs mediamtx (same version as the infra
-`cam/webrtc` role; `tests/ci/mediamtx.yml` mirrors its config). The camera
+`webrtc` role; `tests/ci/mediamtx.yml` mirrors its config). The camera
 script is untouched: mediamtx pulls `rtmp://.../pib/test` from nginx-rtmp
 **on demand**, only while a WHEP viewer is watching `cam/test`. The test
 asserts mediamtx holds no path while only the HLS leg runs, then measures
