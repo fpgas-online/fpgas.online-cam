@@ -35,8 +35,10 @@ definition (`stream_server`, `live-hls.conf.j2`, infra main, read 2026-10-07). T
 playlist, and each also offers the direct URL for a desktop player, `vlc https://<domain>/live/pi<N>.m3u8`
 (from the earlier docs page, not re-checked).
 
-On the gateway, `systemctl status nginx-rtmp mediamtx` and `journalctl -u nginx-rtmp` show whether a stream arrives; on
-the Pi, `journalctl -u fpgas-cam` shows the pipeline's own messages.
+On the gateway, `systemctl status nginx-rtmp mediamtx` and `sudo journalctl -u nginx-rtmp` show whether a stream
+arrives; without `sudo`, journalctl prints "No entries"
+([run on the welland gateway](https://github.com/fpgas-online/fpgas.online-docs/issues/254#issuecomment-8142521076)).
+On the Pi, `journalctl -u fpgas-cam` shows the pipeline's own messages.
 
 ## Latency
 
