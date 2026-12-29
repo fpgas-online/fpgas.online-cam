@@ -13,6 +13,7 @@ import importlib.util
 import json
 import pathlib
 import struct
+import subprocess
 
 import pytest
 
@@ -198,6 +199,8 @@ def steps(pi, monkeypatch):
         done.append(cmd[0])
         if cmd[0] == getattr(run, "fail", None):
             raise pi.subprocess.CalledProcessError(1, cmd)
+        if cmd[0] == getattr(run, "stuck", None):
+            raise pi.ToolStuck(f"{cmd[0]} (pid 4242) did not exit 5 s after SIGKILL")
 
     monkeypatch.setattr(pi, "sysfs_write", write)
     monkeypatch.setattr(pi, "run", run)
@@ -523,3 +526,79 @@ def test_probe_unanswered_reads_must_be_in_a_row(probe, pi):
     e = probe.errno
     with pytest.raises(pi.ProbeError):
         probe(frames=5, reads=(e.EREMOTEIO, e.EREMOTEIO, e.EREMOTEIO, e.EIO))
+
+
+# --- a tool that is stuck in the kernel ----------------------------------------------------------------------------
+# A process blocked uninterruptibly in the kernel does not exit when it is killed, and nothing in user space can end
+# it. No test can make a real child survive SIGKILL, so these model the wait instead: a stand-in for Popen whose
+# wait() runs out every time, as a stuck child's would. What they check is that run() gives up after a bounded wait
+# and that nothing is done to the camera drivers behind a stuck tool.
+
+class StuckTool:
+    """Popen for a child that never exits, however long it is waited for and however it is signalled."""
+
+    instances = []
+
+    def __init__(self, cmd, **kwargs):
+        self.cmd, self.pid, self.killed, self.waits = cmd, 4242, False, []
+        StuckTool.instances.append(self)
+
+    def wait(self, timeout=None):
+        self.waits.append(timeout)
+        if timeout is None:
+            pytest.fail("waited for a child without a time limit")
+        raise subprocess.TimeoutExpired(self.cmd, timeout)
+
+    def kill(self):
+        self.killed = True
+
+
+def test_run_stops_waiting_for_a_tool_that_does_not_exit_when_killed(pi, monkeypatch):
+    StuckTool.instances.clear()
+    monkeypatch.setattr(pi.subprocess, "Popen", StuckTool)
+    with pytest.raises(pi.ToolStuck, match=r"dtoverlay \(pid 4242\) did not exit 5 s after SIGKILL"):
+        pi.run(["dtoverlay", "/x.dtbo"])
+    [tool] = StuckTool.instances
+    assert tool.killed and tool.waits == [pi.TOOL_SECONDS, pi.KILL_WAIT_SECONDS]
+
+
+def test_run_still_reports_a_tool_that_fails(pi):
+    with pytest.raises(pi.subprocess.CalledProcessError):
+        pi.run(["false"])
+    pi.run(["true"])
+
+
+def test_stuck_overlay_tool_leaves_the_drivers_alone_and_says_the_boot_needs_a_reboot(pi, steps, monkeypatch, capsys):
+    pi.lens()
+    monkeypatch.setattr(pi, "lens_answers", lambda camera: True)
+    steps.run.stuck = "dtoverlay"
+    assert pi.main() == pi.STUCK_EXIT
+    assert steps == RECEIVER_FIRST + ["dtc", "dtoverlay"]  # no bind behind the stuck tool: it would block too
+    assert pi.STUCK.exists() and pi.UNBOUND.exists()
+    assert pi.VERDICT.read_text().startswith("failed: dtoverlay (pid 4242) did not exit")
+    assert "this boot needs a reboot" in capsys.readouterr().err
+
+
+def test_after_a_stuck_tool_no_later_run_touches_the_drivers(pi, steps, monkeypatch, capsys):
+    pi.lens()
+    monkeypatch.setattr(pi, "lens_answers", lambda camera: True)
+    steps.run.stuck = "dtoverlay"
+    assert pi.main() == pi.STUCK_EXIT
+    del steps[:]
+    monkeypatch.setattr(pi, "lens_answers", lambda camera: pytest.fail("must not probe behind a stuck tool"))
+    assert pi.main(["--recover"]) == pi.STUCK_EXIT
+    assert pi.main() == pi.STUCK_EXIT
+    assert steps == [] and pi.UNBOUND.exists()
+    assert capsys.readouterr().err.count("this boot needs a reboot") == 3
+
+
+def test_stuck_probe_tool_is_a_failed_set_up_and_unbinds_nothing(pi, steps, monkeypatch, capsys):
+    pi.lens()
+
+    def stuck(camera):
+        raise pi.ToolStuck("modprobe (pid 4242) did not exit 5 s after SIGKILL")
+
+    monkeypatch.setattr(pi, "lens_answers", stuck)
+    assert pi.main() == 1  # the camera is still bound: the stream starts, unfocused
+    assert steps == [] and not pi.STUCK.exists()
+    assert pi.VERDICT.read_text().startswith("failed: modprobe (pid 4242)")  # not asked again in this boot
