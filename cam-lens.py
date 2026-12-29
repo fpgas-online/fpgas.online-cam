@@ -25,6 +25,8 @@ fixed-focus OV5647 modules are in the same fleet. So:
      when it is killed is blocked in the kernel, and nothing can end it: then nothing more is done to the
      drivers (binding them would wait on the same kernel locks), /run/fpgas-cam/lens-stuck says so, and every
      later run in this boot, --recover included, exits 3 without touching anything. Only a reboot clears it.
+     --recover binds nothing while a dtc or dtoverlay is still running, for the run that was ended before it
+     could write that marker. A probe capture stuck with the camera is the same: no stream can start.
   4. Write a libcamera tuning file with an autofocus section (the stock ov5647 tuning has none) and print its
      path. The caller then runs libcamerasrc with that file and af-mode=continuous: libcamera scans for the
      sharpest lens position from the picture when the stream starts.
@@ -57,6 +59,8 @@ DT_BASE = SYSFS / "firmware/devicetree/base"
 AF_DIR = pathlib.Path(os.environ.get("FPGAS_CAM_AF_DIR", "/usr/share/fpgas-online/cam/af"))
 TUNING_DIR = pathlib.Path(os.environ.get("FPGAS_CAM_TUNING_DIR", "/usr/share/libcamera/ipa/rpi"))
 RUN_DIR = pathlib.Path(os.environ.get("FPGAS_CAM_RUN_DIR", "/run/fpgas-cam"))
+PROC = pathlib.Path(os.environ.get("FPGAS_CAM_PROC", "/proc"))
+OVERLAY_TOOLS = ("dtc", "dtoverlay")  # what bind_lens runs between the unbind and the bind, by process name
 VERDICT = RUN_DIR / "lens-verdict"  # "fixed-focus" or "failed: ...", for this boot
 UNBOUND = RUN_DIR / "lens-unbound.json"  # what bind_lens has unbound and not yet bound again
 STUCK = RUN_DIR / "lens-stuck"  # a tool stuck in the kernel left the drivers unbound: hands off until a reboot
@@ -105,6 +109,10 @@ class ProbeError(Exception):
 
 class ToolStuck(subprocess.SubprocessError):
     """A tool that did not exit even when killed: it is blocked in the kernel, and only a reboot ends it."""
+
+
+class CameraStuck(ToolStuck):
+    """The probe capture is stuck in the kernel and still holds the camera: no stream can start this boot."""
 
 
 def log(*args):
@@ -306,7 +314,7 @@ def lens_answers(camera):
                     capture.communicate(timeout=KILL_WAIT_SECONDS)
                 except subprocess.TimeoutExpired:
                     # Stuck in the kernel with the camera: nothing may be unbound behind it.
-                    raise ToolStuck(f"the probe capture (pid {capture.pid}) did not exit {KILL_WAIT_SECONDS} s "
+                    raise CameraStuck(f"the probe capture (pid {capture.pid}) did not exit {KILL_WAIT_SECONDS} s "
                                     "after SIGKILL: it is stuck in the kernel") from None
         if loaded_here:
             try:
@@ -346,6 +354,28 @@ def rebind(note):
     return errors
 
 
+def mark_stuck(what):
+    """Write the lens-stuck marker. A marker that cannot be written must not hide the stuck tool: say so and go on
+    (recover() also looks for a live overlay tool before it binds anything)."""
+    try:
+        write_atomic(STUCK, what + "\n")
+    except OSError as e:
+        log(f"cannot write {STUCK} ({e}): {what}")
+
+
+def live_overlay_tools():
+    """(pid, name) of every running dtc or dtoverlay, matched on the whole process name."""
+    found = []
+    for comm in PROC.glob("[0-9]*/comm"):
+        try:
+            name = comm.read_text().strip()
+        except OSError:
+            continue  # the process ended while we looked
+        if name in OVERLAY_TOOLS:
+            found.append((int(comm.parent.name), name))
+    return sorted(found)
+
+
 def stuck_message():
     """None, or what a stuck tool left; logged with what it means."""
     if not STUCK.exists():
@@ -357,9 +387,18 @@ def stuck_message():
 
 
 def recover():
-    """Finish what an interrupted run left: bind the sensor and the receiver again."""
+    """Finish what an interrupted run left: bind the sensor and the receiver again. True if it must not: an overlay
+    tool is still running, so the earlier run may have been ended (by systemd's final SIGKILL, which cannot be held
+    off) behind a stuck tool before it could write lens-stuck."""
     if not UNBOUND.exists():
-        return
+        return False
+    tools = live_overlay_tools()
+    if tools:
+        pid, name = tools[0]
+        what = f"{name} (pid {pid}) is still running from an earlier run, with the camera drivers unbound"
+        mark_stuck(what)
+        log(f"{what}: nothing is bound behind it; this boot needs a reboot")
+        return True
     try:
         note = json.loads(UNBOUND.read_text())
         log(f"an earlier run was interrupted with {note['receiver']} and {note['sensor']} unbound: "
@@ -376,6 +415,7 @@ def recover():
     else:
         UNBOUND.unlink(missing_ok=True)
     time.sleep(1)  # let the sensor register before find_camera looks for it
+    return False
 
 
 def bind_lens(camera):
@@ -407,7 +447,7 @@ def bind_lens(camera):
         except ToolStuck as e:
             # Written while the signals are still held off, so that no later run binds behind the stuck tool.
             stuck = True
-            write_atomic(STUCK, f"{e}, with {note['receiver']} and {note['sensor']} unbound\n")
+            mark_stuck(f"{e}, with {note['receiver']} and {note['sensor']} unbound")
             raise
         finally:
             # Bind again whatever happened, unless a tool is stuck in the kernel: binding would wait on the same
@@ -473,6 +513,8 @@ def decide(camera):
         if not lens_answers(camera):
             log(f"{name}: no chip answers at {camera.lens_addr:#04x} while the camera is streaming: fixed-focus camera")
             return None, "fixed-focus"
+    except CameraStuck:
+        raise  # it holds the camera: no stream can start either
     except ToolStuck as e:
         # Nothing was unbound, so the stream can start unfocused; asking again would leave another stuck process.
         log(f"{name}: could not ask the camera about a lens: {e}")
@@ -505,7 +547,8 @@ def main(argv=()):
             return 1
         if stuck_message():
             return STUCK_EXIT
-        recover()
+        if recover():
+            return STUCK_EXIT
         if argv:
             return 0
         camera = find_camera()
@@ -515,8 +558,13 @@ def main(argv=()):
         try:
             ready, verdict = decide(camera)
         except ToolStuck as e:
-            write_atomic(VERDICT, f"failed: {e}\n")
-            stuck_message()
+            if not STUCK.exists():  # the probe capture's CameraStuck; bind_lens wrote its own
+                mark_stuck(str(e))
+            try:
+                write_atomic(VERDICT, f"failed: {e}\n")
+            except OSError as w:
+                log(f"cannot write {VERDICT}: {w}")
+            log(f"{e}: no camera until the Pi is rebooted (this boot needs a reboot)")
             return STUCK_EXIT
         if verdict:
             write_atomic(VERDICT, verdict + "\n")

@@ -100,8 +100,12 @@ Things that are deliberate:
   camera drivers as they are (binding them would wait on the same kernel locks), writes
   `/run/fpgas-cam/lens-stuck`, says the boot needs a reboot, and exits 3; every later run in the boot,
   `--recover` included, does the same without touching anything. `gst-libcam.sh` then exits 78, so
-  `fpgas-cam.service` is left failed, not "active" with no stream. A tool stuck during the probe, before anything
-  is unbound, is a failed set-up instead: remembered for the boot, and the stream starts unfocused.
+  `fpgas-cam.service` is left failed, not "active" with no stream. A probe capture stuck in the kernel holds the
+  camera, so it is treated the same way. Any other tool stuck during the probe, before anything is unbound, is a
+  failed set-up instead: remembered for the boot, and the stream starts unfocused. Before `--recover` binds
+  anything it also checks that no `dtc` or `dtoverlay` is still running: one that is means an earlier run may
+  have been ended behind a stuck tool before it could write the marker (by systemd's final SIGKILL, which cannot
+  be held off), so it is treated as stuck too.
   Issue 50 has the background.
 
 A board with two CSI cameras is not handled: the helper takes the first sensor with a lens node, libcamera
