@@ -38,10 +38,22 @@ CAM_WAIT_SECS=${CAM_WAIT_SECS:-3}
 CAM_LENS=${CAM_LENS:-/usr/local/bin/fpgas-cam-lens}
 # fpgas-cam-lens's note of camera drivers it has unbound and not yet bound again.
 CAM_LENS_NOTE=${CAM_LENS_NOTE:-/run/fpgas-cam/lens-unbound.json}
+# fpgas-cam-lens's exit status when a tool of its own is stuck in the kernel
+# with the camera drivers unbound (its STUCK_EXIT): no camera until a reboot.
+CAM_LENS_STUCK=3
 # Set when the source is a CSI camera through libcamera (detected below, or
 # given as exactly CAM_SRC=libcamerasrc); never inherited from the environment.
 CSI=
 if [ "${CAM_SRC:-}" = "libcamerasrc" ]; then CSI=1; fi
+
+# No camera this boot, and starting again cannot bring one: exit 78, which
+# cam.service does not restart, so the service shows failed, not "active"
+# with no stream.
+lens_stuck() {
+    echo "${CAM_LENS} says a tool is stuck in the kernel with the camera drivers unbound:" >&2
+    echo "no camera until the Pi is rebooted (exit 78, not restarted)." >&2
+    exit 78
+}
 
 find_camera() {
     if grep -qsE ' [0-9]+-00[0-9a-f]{2}$' "${V4L_SYSFS}"/v4l-subdev*/name; then
@@ -61,8 +73,13 @@ if [ -z "${CAM_SRC:-}" ]; then
     # drivers left no sensor for find_camera to see, and a note. Have it bind
     # them again first, or this start would end in "no camera" (exit 78).
     if [ -e "${CAM_LENS_NOTE}" ]; then
-        "${CAM_LENS}" --recover >&2 ||
-            echo "${CAM_LENS} --recover failed (exit $?, see above)" >&2
+        rc=0
+        "${CAM_LENS}" --recover >&2 || rc=$?
+        if [ "${rc}" -eq "${CAM_LENS_STUCK}" ]; then
+            lens_stuck
+        elif [ "${rc}" -ne 0 ]; then
+            echo "${CAM_LENS} --recover failed (exit ${rc}, see above)" >&2
+        fi
     fi
 
     try=1
@@ -88,7 +105,11 @@ if [ -z "${CAM_SRC:-}" ]; then
     # nothing and streams as before.
     if [ "${CAM_SRC}" = "libcamerasrc" ]; then
         CSI=1
-        if tuning=$("${CAM_LENS}"); then
+        rc=0
+        tuning=$("${CAM_LENS}") || rc=$?
+        if [ "${rc}" -eq "${CAM_LENS_STUCK}" ]; then
+            lens_stuck
+        elif [ "${rc}" -eq 0 ]; then
             # Only a file that exists: a wrong path would stop libcamera
             # starting the camera at all.
             if [ -n "${tuning}" ] && [ -f "${tuning}" ]; then
@@ -98,7 +119,7 @@ if [ -z "${CAM_SRC:-}" ]; then
                 echo "${CAM_LENS} printed '${tuning}', which is not a file: streaming with the stock tuning, unfocused" >&2
             fi
         else
-            echo "${CAM_LENS} failed (exit $?, see above): streaming without autofocus" >&2
+            echo "${CAM_LENS} failed (exit ${rc}, see above): streaming without autofocus" >&2
         fi
     fi
 fi
