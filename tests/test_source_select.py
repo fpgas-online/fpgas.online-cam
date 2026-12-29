@@ -257,3 +257,28 @@ def test_no_note_no_recovery_call(board, tmp_path):
     r = board(CAM_LENS=helper, CAM_LENS_NOTE=str(tmp_path / "no-note.json"))
     assert r.returncode == 0, r.stderr
     assert (tmp_path / "lens-args").read_text() == "args:\n"
+
+
+# fpgas-cam-lens exits 3 when a tool of its own is stuck in the kernel with the camera drivers unbound. There is
+# then no camera until a reboot, and starting the stream again only loops: the script exits 78, which cam.service
+# does not restart, so the service is left visibly failed instead of "active" with no stream.
+LENS_STUCK = 3
+
+
+def test_lens_helper_stuck_in_the_kernel_leaves_the_service_failed(board, tmp_path):
+    board.node("v4l-subdev0", "ov5647 10-0036")
+    r = board(CAM_LENS=lens_helper(tmp_path, f"exit {LENS_STUCK}"))
+    assert r.returncode == NO_CAMERA, r.stderr
+    assert r.stdout == ""  # no pipeline started
+    assert "stuck in the kernel" in r.stderr and "reboot" in r.stderr
+
+
+def test_recovery_refused_behind_a_stuck_tool_leaves_the_service_failed(board, tmp_path):
+    note = tmp_path / "lens-unbound.json"
+    note.write_text("{}")
+    helper = lens_helper(tmp_path, f'echo "args:$*" >> {tmp_path}/lens-args\nexit {LENS_STUCK}')
+    r = board(CAM_LENS=helper, CAM_LENS_NOTE=str(note))
+    assert r.returncode == NO_CAMERA, r.stderr
+    assert r.stdout == ""
+    assert (tmp_path / "lens-args").read_text() == "args:--recover\n"  # and no wait for a camera that cannot come
+    assert "no camera found" not in r.stderr

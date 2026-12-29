@@ -13,6 +13,7 @@ import importlib.util
 import json
 import pathlib
 import struct
+import subprocess
 
 import pytest
 
@@ -61,6 +62,9 @@ def pi(tmp_path, monkeypatch):
     monkeypatch.setenv("FPGAS_CAM_AF_DIR", str(AF_DIR))
     monkeypatch.setenv("FPGAS_CAM_TUNING_DIR", str(tmp_path / "ipa"))
     monkeypatch.setenv("FPGAS_CAM_RUN_DIR", str(tmp_path / "run"))
+    monkeypatch.setenv("FPGAS_CAM_PROC", str(tmp_path / "proc"))
+    (tmp_path / "proc/1").mkdir(parents=True)
+    (tmp_path / "proc/1/comm").write_text("systemd\n")
     spec = importlib.util.spec_from_file_location("cam_lens", SOURCE)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -75,6 +79,12 @@ def pi(tmp_path, monkeypatch):
             (node / "phandle").write_bytes(u32(phandle))
         return node
 
+    def process(pid, comm, state="D"):  # a process as /proc lists it
+        (tmp_path / "proc" / str(pid)).mkdir()
+        (tmp_path / "proc" / str(pid) / "comm").write_text(comm + "\n")
+        (tmp_path / "proc" / str(pid) / "stat").write_text(f"{pid} ({comm}) {state} 1 {pid} {pid} 0 -1\n")
+
+    module.process = process
     module.lens, module.sys_root, module.run_dir, module.base = lens, sys_root, tmp_path / "run", base
     (tmp_path / "run").mkdir()
     return module
@@ -198,6 +208,8 @@ def steps(pi, monkeypatch):
         done.append(cmd[0])
         if cmd[0] == getattr(run, "fail", None):
             raise pi.subprocess.CalledProcessError(1, cmd)
+        if cmd[0] == getattr(run, "stuck", None):
+            raise pi.ToolStuck(f"{cmd[0]} (pid 4242) did not exit 30 s after SIGKILL")
 
     monkeypatch.setattr(pi, "sysfs_write", write)
     monkeypatch.setattr(pi, "run", run)
@@ -364,7 +376,7 @@ def probe(pi, monkeypatch):
     (pi.sys_root / "module/i2c_dev").mkdir(parents=True)  # already loaded: no modprobe
     pi.lens()
 
-    def ask(frames=2, reads=(errno.EREMOTEIO,), opens=(), exits=None):
+    def ask(frames=2, reads=(errno.EREMOTEIO,), opens=(), exits=None, capture_wrapper=None):
         clock, reads_left, opens_left = [0.0], list(reads), list(opens)
         ask.read_count = 0
 
@@ -377,6 +389,7 @@ def probe(pi, monkeypatch):
 
         class Capture:
             stdout = Out()
+            pid = 4343
 
             def poll(self):
                 return exits
@@ -403,7 +416,8 @@ def probe(pi, monkeypatch):
         def sleep(seconds):
             clock[0] += seconds
 
-        monkeypatch.setattr(pi.subprocess, "Popen", lambda *a, **k: Capture())
+        make = (lambda *a, **k: capture_wrapper(lambda *b, **c: Capture())) if capture_wrapper else None
+        monkeypatch.setattr(pi.subprocess, "Popen", make or (lambda *a, **k: Capture()))
         monkeypatch.setattr(pi, "os", types.SimpleNamespace(
             open=os_open, close=lambda dev: None, set_blocking=lambda fd, on: None, O_RDWR=2, environ={}))
         monkeypatch.setattr(pi, "fcntl", types.SimpleNamespace(ioctl=ioctl))
@@ -523,3 +537,197 @@ def test_probe_unanswered_reads_must_be_in_a_row(probe, pi):
     e = probe.errno
     with pytest.raises(pi.ProbeError):
         probe(frames=5, reads=(e.EREMOTEIO, e.EREMOTEIO, e.EREMOTEIO, e.EIO))
+
+
+# --- a tool that is stuck in the kernel ----------------------------------------------------------------------------
+# A process blocked uninterruptibly in the kernel does not exit when it is killed, and nothing in user space can end
+# it. No test can make a real child survive SIGKILL, so these model the wait instead: a stand-in for Popen whose
+# wait() runs out every time, as a stuck child's would. What they check is that run() gives up after a bounded wait
+# and that nothing is done to the camera drivers behind a stuck tool.
+
+class StuckTool:
+    """Popen for a child that never exits, however long it is waited for and however it is signalled."""
+
+    instances = []
+
+    def __init__(self, cmd, **kwargs):
+        self.cmd, self.pid, self.killed, self.waits = cmd, 4242, False, []
+        StuckTool.instances.append(self)
+
+    def wait(self, timeout=None):
+        self.waits.append(timeout)
+        if timeout is None:
+            pytest.fail("waited for a child without a time limit")
+        raise subprocess.TimeoutExpired(self.cmd, timeout)
+
+    def kill(self):
+        self.killed = True
+
+
+def test_run_stops_waiting_for_a_tool_that_does_not_exit_when_killed(pi, monkeypatch):
+    StuckTool.instances.clear()
+    monkeypatch.setattr(pi.subprocess, "Popen", StuckTool)
+    with pytest.raises(pi.ToolStuck, match=rf"dtoverlay \(pid 4242\) did not exit {pi.KILL_WAIT_SECONDS} s after SIGKILL"):
+        pi.run(["dtoverlay", "/x.dtbo"])
+    [tool] = StuckTool.instances
+    assert tool.killed and tool.waits == [pi.TOOL_SECONDS, pi.KILL_WAIT_SECONDS]
+
+
+def test_run_still_reports_a_tool_that_fails(pi):
+    with pytest.raises(pi.subprocess.CalledProcessError):
+        pi.run(["false"])
+    pi.run(["true"])
+
+
+def test_stuck_overlay_tool_leaves_the_drivers_alone_and_says_the_boot_needs_a_reboot(pi, steps, monkeypatch, capsys):
+    pi.lens()
+    monkeypatch.setattr(pi, "lens_answers", lambda camera: True)
+    steps.run.stuck = "dtoverlay"
+    assert pi.main() == pi.STUCK_EXIT
+    assert steps == RECEIVER_FIRST + ["dtc", "dtoverlay"]  # no bind behind the stuck tool: it would block too
+    assert pi.STUCK.exists() and pi.UNBOUND.exists()
+    assert pi.VERDICT.read_text().startswith("failed: dtoverlay (pid 4242) did not exit")
+    assert "this boot needs a reboot" in capsys.readouterr().err
+
+
+def test_after_a_stuck_tool_no_later_run_touches_the_drivers(pi, steps, monkeypatch, capsys):
+    pi.lens()
+    monkeypatch.setattr(pi, "lens_answers", lambda camera: True)
+    steps.run.stuck = "dtoverlay"
+    assert pi.main() == pi.STUCK_EXIT
+    del steps[:]
+    monkeypatch.setattr(pi, "lens_answers", lambda camera: pytest.fail("must not probe behind a stuck tool"))
+    assert pi.main(["--recover"]) == pi.STUCK_EXIT
+    assert pi.main() == pi.STUCK_EXIT
+    assert steps == [] and pi.UNBOUND.exists()
+    assert capsys.readouterr().err.count("this boot needs a reboot") == 3
+
+
+def test_stuck_probe_tool_is_a_failed_set_up_and_unbinds_nothing(pi, steps, monkeypatch, capsys):
+    pi.lens()
+
+    def stuck(camera):
+        raise pi.ToolStuck("modprobe (pid 4242) did not exit 30 s after SIGKILL")
+
+    monkeypatch.setattr(pi, "lens_answers", stuck)
+    assert pi.main() == 1  # the camera is still bound: the stream starts, unfocused
+    assert steps == [] and not pi.STUCK.exists()
+    assert pi.VERDICT.read_text().startswith("failed: modprobe (pid 4242)")  # not asked again in this boot
+
+
+def test_stuck_modprobe_after_the_probe_is_a_stuck_probe_not_a_lens_to_bind(probe, pi, monkeypatch):
+    (pi.sys_root / "module/i2c_dev").rmdir()  # not loaded: the probe loads i2c-dev and unloads it after
+    calls = []
+
+    def run(cmd, check=True):
+        calls.append(cmd)
+        if cmd[:2] == ["modprobe", "-r"]:
+            raise pi.ToolStuck("modprobe (pid 4242) did not exit after SIGKILL")
+
+    monkeypatch.setattr(pi, "run", run)
+    with pytest.raises(pi.ToolStuck):
+        probe(reads=(True,))  # the chip answered, but the unload is stuck: nothing may be unbound after this
+    assert calls == [["modprobe", "i2c-dev"], ["modprobe", "-r", "i2c-dev"]]
+
+
+def test_probe_capture_that_does_not_die_when_killed_is_a_stuck_probe(probe, pi):
+    def stays(make):  # the capture never ends, terminated or killed: it holds the camera from inside the kernel
+        capture = make()
+
+        def never(timeout=None):
+            raise pi.subprocess.TimeoutExpired("cam", timeout)
+
+        capture.communicate, capture.kill = never, lambda: None
+        return capture
+
+    with pytest.raises(pi.CameraStuck, match="probe capture"):
+        probe(reads=(True,), capture_wrapper=stays)
+
+
+def test_run_kills_the_tool_when_its_wait_is_interrupted(pi, monkeypatch):
+    killed = []
+
+    class Interrupted:
+        pid = 4242
+
+        def __init__(self, cmd, **kwargs):
+            pass
+
+        def wait(self, timeout=None):
+            raise KeyboardInterrupt
+
+        def kill(self):
+            killed.append(True)
+
+    monkeypatch.setattr(pi.subprocess, "Popen", Interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        pi.run(["modprobe", "i2c-dev"])
+    assert killed == [True]
+
+
+# --- third review: nothing is bound behind a stuck tool even when lens-stuck could not be written ------------------
+# The marker can be missing although a tool is stuck: /run could not take it, or systemd's final SIGKILL (which
+# cannot be held off) ended the run between the stuck tool and the marker. recover() therefore also looks for a
+# live dtc or dtoverlay before it binds anything.
+
+
+def unbound_note(pi):
+    note = {"receiver": "1f00110000.csi", "receiver_driver": str(pi.sys_root / "bus/platform/drivers/rp1-cfe"),
+            "sensor": "10-0036", "sensor_driver": str(pi.sys_root / "bus/i2c/drivers/ov5647")}
+    pi.UNBOUND.write_text(json.dumps(note))
+    (pi.sys_root / "bus/platform/drivers/rp1-cfe/1f00110000.csi").rmdir()
+    (pi.sys_root / "bus/i2c/drivers/ov5647/10-0036").rmdir()
+
+
+def test_recover_binds_nothing_while_an_overlay_tool_from_an_earlier_run_is_alive(pi, steps, capsys):
+    pi.lens()
+    unbound_note(pi)
+    pi.process(17667, "dtoverlay")
+    assert pi.main(["--recover"]) == pi.STUCK_EXIT
+    assert steps == [] and pi.UNBOUND.exists() and pi.STUCK.exists()
+    assert "dtoverlay (pid 17667) is running" in capsys.readouterr().err
+    assert pi.main() == pi.STUCK_EXIT and steps == []  # and the marker now holds for the rest of the boot
+
+
+def test_recover_binds_as_before_when_no_overlay_tool_is_alive(pi, steps):
+    pi.lens()
+    unbound_note(pi)
+    pi.process(300, "dtoverlay-post")  # a different command; comm names are matched whole
+    assert pi.main(["--recover"]) == 0
+    assert steps == SENSOR_THEN_RECEIVER and not pi.UNBOUND.exists()
+
+
+def test_stuck_tool_is_still_stuck_when_the_marker_cannot_be_written(pi, steps, monkeypatch):
+    pi.lens()
+    monkeypatch.setattr(pi, "lens_answers", lambda camera: True)
+    steps.run.stuck = "dtoverlay"
+    real = pi.write_atomic
+
+    def full(path, text):
+        if path == pi.STUCK:
+            raise OSError(28, "No space left on device")
+        real(path, text)
+
+    monkeypatch.setattr(pi, "write_atomic", full)
+    assert pi.main() == pi.STUCK_EXIT  # not a plain failed set-up: gst-libcam.sh must not restart the stream
+    assert steps == RECEIVER_FIRST + ["dtc", "dtoverlay"]
+
+
+def test_probe_capture_stuck_with_the_camera_leaves_the_service_failed(pi, steps, monkeypatch):
+    # lens_answers raises CameraStuck for a capture that does not exit after SIGKILL (the test above)
+    pi.lens()
+
+    def stuck(camera):
+        raise pi.CameraStuck("the probe capture (pid 4343) did not exit 30 s after SIGKILL")
+
+    monkeypatch.setattr(pi, "lens_answers", stuck)
+    assert pi.main() == pi.STUCK_EXIT  # it holds the camera: no stream can start until a reboot
+    assert pi.STUCK.exists() and not pi.UNBOUND.exists() and steps == []
+
+
+def test_a_zombie_overlay_tool_holds_nothing_and_does_not_stop_the_bind(pi, steps):
+    pi.lens()
+    unbound_note(pi)
+    pi.process(17667, "dtoverlay", state="Z")  # exited, not yet reaped: it holds no kernel lock
+    assert pi.main(["--recover"]) == 0
+    assert steps == SENSOR_THEN_RECEIVER and not pi.STUCK.exists()
