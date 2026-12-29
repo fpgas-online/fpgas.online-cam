@@ -39,7 +39,8 @@ CAM_LENS=${CAM_LENS:-/usr/local/bin/fpgas-cam-lens}
 # fpgas-cam-lens's note of camera drivers it has unbound and not yet bound again.
 CAM_LENS_NOTE=${CAM_LENS_NOTE:-/run/fpgas-cam/lens-unbound.json}
 # fpgas-cam-lens's exit status when a tool of its own is stuck in the kernel
-# with the camera drivers unbound (its STUCK_EXIT): no camera until a reboot.
+# with the camera drivers unbound, or holding the camera (its STUCK_EXIT):
+# no camera until a reboot.
 CAM_LENS_STUCK=3
 # Set when the source is a CSI camera through libcamera (detected below, or
 # given as exactly CAM_SRC=libcamerasrc); never inherited from the environment.
@@ -50,7 +51,7 @@ if [ "${CAM_SRC:-}" = "libcamerasrc" ]; then CSI=1; fi
 # cam.service does not restart, so the service shows failed, not "active"
 # with no stream.
 lens_stuck() {
-    echo "${CAM_LENS} says a tool is stuck in the kernel with the camera drivers unbound:" >&2
+    echo "${CAM_LENS} says a tool of its own is stuck in the kernel (see above):" >&2
     echo "no camera until the Pi is rebooted (exit 78, not restarted)." >&2
     exit 78
 }
