@@ -364,14 +364,21 @@ def mark_stuck(what):
 
 
 def live_overlay_tools():
-    """(pid, name) of every running dtc or dtoverlay, matched on the whole process name."""
+    """(pid, name) of every dtc or dtoverlay that has not exited, matched on the whole process name.
+
+    Only comm and stat are read: unlike cmdline they do not take the process's memory lock, which a task stuck in
+    the kernel may hold. A zombie (state Z or X) has exited and holds no kernel lock, so it is left out.
+    """
     found = []
     for comm in PROC.glob("[0-9]*/comm"):
         try:
             name = comm.read_text().strip()
-        except OSError:
+            if name not in OVERLAY_TOOLS:
+                continue
+            state = (comm.parent / "stat").read_text().rsplit(")", 1)[1].split()[0]
+        except (OSError, IndexError):
             continue  # the process ended while we looked
-        if name in OVERLAY_TOOLS:
+        if state not in ("Z", "X"):
             found.append((int(comm.parent.name), name))
     return sorted(found)
 
@@ -381,8 +388,8 @@ def stuck_message():
     if not STUCK.exists():
         return None
     what = STUCK.read_text().strip()
-    log(f"earlier in this boot {what}; the camera drivers are left as they are: no camera until the Pi is "
-        "rebooted (this boot needs a reboot)")
+    log(f"earlier in this boot: {what}; nothing more is done to the camera: no camera until the Pi is rebooted "
+        "(this boot needs a reboot)")
     return what
 
 
@@ -395,7 +402,7 @@ def recover():
     tools = live_overlay_tools()
     if tools:
         pid, name = tools[0]
-        what = f"{name} (pid {pid}) is still running from an earlier run, with the camera drivers unbound"
+        what = f"{name} (pid {pid}) is running while the camera drivers are unbound"
         mark_stuck(what)
         log(f"{what}: nothing is bound behind it; this boot needs a reboot")
         return True

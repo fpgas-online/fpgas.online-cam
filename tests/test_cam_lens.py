@@ -79,9 +79,10 @@ def pi(tmp_path, monkeypatch):
             (node / "phandle").write_bytes(u32(phandle))
         return node
 
-    def process(pid, comm):  # a live process, as /proc lists it
+    def process(pid, comm, state="D"):  # a process as /proc lists it
         (tmp_path / "proc" / str(pid)).mkdir()
         (tmp_path / "proc" / str(pid) / "comm").write_text(comm + "\n")
+        (tmp_path / "proc" / str(pid) / "stat").write_text(f"{pid} ({comm}) {state} 1 {pid} {pid} 0 -1\n")
 
     module.process = process
     module.lens, module.sys_root, module.run_dir, module.base = lens, sys_root, tmp_path / "run", base
@@ -684,7 +685,7 @@ def test_recover_binds_nothing_while_an_overlay_tool_from_an_earlier_run_is_aliv
     pi.process(17667, "dtoverlay")
     assert pi.main(["--recover"]) == pi.STUCK_EXIT
     assert steps == [] and pi.UNBOUND.exists() and pi.STUCK.exists()
-    assert "dtoverlay (pid 17667) is still running" in capsys.readouterr().err
+    assert "dtoverlay (pid 17667) is running" in capsys.readouterr().err
     assert pi.main() == pi.STUCK_EXIT and steps == []  # and the marker now holds for the rest of the boot
 
 
@@ -722,3 +723,11 @@ def test_probe_capture_stuck_with_the_camera_leaves_the_service_failed(pi, steps
     monkeypatch.setattr(pi, "lens_answers", stuck)
     assert pi.main() == pi.STUCK_EXIT  # it holds the camera: no stream can start until a reboot
     assert pi.STUCK.exists() and not pi.UNBOUND.exists() and steps == []
+
+
+def test_a_zombie_overlay_tool_holds_nothing_and_does_not_stop_the_bind(pi, steps):
+    pi.lens()
+    unbound_note(pi)
+    pi.process(17667, "dtoverlay", state="Z")  # exited, not yet reaped: it holds no kernel lock
+    assert pi.main(["--recover"]) == 0
+    assert steps == SENSOR_THEN_RECEIVER and not pi.STUCK.exists()
