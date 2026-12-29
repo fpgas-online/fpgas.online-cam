@@ -367,7 +367,7 @@ def probe(pi, monkeypatch):
     (pi.sys_root / "module/i2c_dev").mkdir(parents=True)  # already loaded: no modprobe
     pi.lens()
 
-    def ask(frames=2, reads=(errno.EREMOTEIO,), opens=(), exits=None):
+    def ask(frames=2, reads=(errno.EREMOTEIO,), opens=(), exits=None, capture_wrapper=None):
         clock, reads_left, opens_left = [0.0], list(reads), list(opens)
         ask.read_count = 0
 
@@ -380,6 +380,7 @@ def probe(pi, monkeypatch):
 
         class Capture:
             stdout = Out()
+            pid = 4343
 
             def poll(self):
                 return exits
@@ -406,7 +407,8 @@ def probe(pi, monkeypatch):
         def sleep(seconds):
             clock[0] += seconds
 
-        monkeypatch.setattr(pi.subprocess, "Popen", lambda *a, **k: Capture())
+        make = (lambda *a, **k: capture_wrapper(lambda *b, **c: Capture())) if capture_wrapper else None
+        monkeypatch.setattr(pi.subprocess, "Popen", make or (lambda *a, **k: Capture()))
         monkeypatch.setattr(pi, "os", types.SimpleNamespace(
             open=os_open, close=lambda dev: None, set_blocking=lambda fd, on: None, O_RDWR=2, environ={}))
         monkeypatch.setattr(pi, "fcntl", types.SimpleNamespace(ioctl=ioctl))
@@ -556,7 +558,7 @@ class StuckTool:
 def test_run_stops_waiting_for_a_tool_that_does_not_exit_when_killed(pi, monkeypatch):
     StuckTool.instances.clear()
     monkeypatch.setattr(pi.subprocess, "Popen", StuckTool)
-    with pytest.raises(pi.ToolStuck, match=r"dtoverlay \(pid 4242\) did not exit 5 s after SIGKILL"):
+    with pytest.raises(pi.ToolStuck, match=rf"dtoverlay \(pid 4242\) did not exit {pi.KILL_WAIT_SECONDS} s after SIGKILL"):
         pi.run(["dtoverlay", "/x.dtbo"])
     [tool] = StuckTool.instances
     assert tool.killed and tool.waits == [pi.TOOL_SECONDS, pi.KILL_WAIT_SECONDS]
@@ -602,3 +604,53 @@ def test_stuck_probe_tool_is_a_failed_set_up_and_unbinds_nothing(pi, steps, monk
     assert pi.main() == 1  # the camera is still bound: the stream starts, unfocused
     assert steps == [] and not pi.STUCK.exists()
     assert pi.VERDICT.read_text().startswith("failed: modprobe (pid 4242)")  # not asked again in this boot
+
+
+def test_stuck_modprobe_after_the_probe_is_a_stuck_probe_not_a_lens_to_bind(probe, pi, monkeypatch):
+    (pi.sys_root / "module/i2c_dev").rmdir()  # not loaded: the probe loads i2c-dev and unloads it after
+    calls = []
+
+    def run(cmd, check=True):
+        calls.append(cmd)
+        if cmd[:2] == ["modprobe", "-r"]:
+            raise pi.ToolStuck("modprobe (pid 4242) did not exit after SIGKILL")
+
+    monkeypatch.setattr(pi, "run", run)
+    with pytest.raises(pi.ToolStuck):
+        probe(reads=(True,))  # the chip answered, but the unload is stuck: nothing may be unbound after this
+    assert calls == [["modprobe", "i2c-dev"], ["modprobe", "-r", "i2c-dev"]]
+
+
+def test_probe_capture_that_does_not_die_when_killed_is_a_stuck_probe(probe, pi):
+    def stays(make):  # the capture never ends, terminated or killed: it holds the camera from inside the kernel
+        capture = make()
+
+        def never(timeout=None):
+            raise pi.subprocess.TimeoutExpired("cam", timeout)
+
+        capture.communicate, capture.kill = never, lambda: None
+        return capture
+
+    with pytest.raises(pi.ToolStuck, match="probe capture"):
+        probe(reads=(True,), capture_wrapper=stays)
+
+
+def test_run_kills_the_tool_when_its_wait_is_interrupted(pi, monkeypatch):
+    killed = []
+
+    class Interrupted:
+        pid = 4242
+
+        def __init__(self, cmd, **kwargs):
+            pass
+
+        def wait(self, timeout=None):
+            raise KeyboardInterrupt
+
+        def kill(self):
+            killed.append(True)
+
+    monkeypatch.setattr(pi.subprocess, "Popen", Interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        pi.run(["modprobe", "i2c-dev"])
+    assert killed == [True]

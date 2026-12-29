@@ -94,7 +94,7 @@ Things that are deliberate:
   binds both again before doing anything else. A run that was killed outright leaves no sensor to find, so
   `gst-libcam.sh` runs `fpgas-cam-lens --recover` when the note exists, before it looks for a camera. The
   overlay tools run under a time limit. Only one `fpgas-cam-lens` runs at a time.
-- **A tool stuck in the kernel stops everything for the boot.** A tool still there 5 s after it is killed is
+- **A tool stuck in the kernel stops everything for the boot.** A tool still there 30 s after it is killed is
   blocked in the kernel, and nothing can end it (`subprocess.run(timeout=)` is not used: after its kill it waits
   with no limit). `fpgas-cam-lens` stops waiting for it. Between the unbind and the bind it then leaves the
   camera drivers as they are (binding them would wait on the same kernel locks), writes

@@ -76,7 +76,9 @@ SILENCES_BEFORE_VERDICT = 4  # unanswered reads, 0.25 s apart, a streaming camer
 # What an I2C read of an address nobody acknowledges fails with. Any other error says nothing about a chip.
 NOBODY_THERE = (errno.ENXIO, errno.EREMOTEIO)
 TOOL_SECONDS = 30  # no tool run here takes longer; one that does is hung
-KILL_WAIT_SECONDS = 5  # a killed tool still there after this is blocked in the kernel, where SIGKILL cannot reach
+# A killed tool still there after this is blocked in the kernel, where SIGKILL cannot reach. Long, because what
+# follows cannot be undone for the boot: a tool that is only slow to leave the kernel must not be taken for stuck.
+KILL_WAIT_SECONDS = 30
 
 OVERLAY = """/dts-v1/;
 /plugin/;
@@ -128,6 +130,9 @@ def run(cmd, check=True):
             raise ToolStuck(f"{cmd[0]} (pid {tool.pid}) did not exit {KILL_WAIT_SECONDS} s after SIGKILL: it is "
                             "stuck in the kernel") from None
         raise subprocess.TimeoutExpired(cmd, TOOL_SECONDS) from None
+    except BaseException:  # interrupted while waiting (outside bind_lens, which holds the signals off)
+        tool.kill()  # as subprocess.run does; not waited for, so an interrupt still ends us at once
+        raise
     if check and code != 0:
         raise subprocess.CalledProcessError(code, cmd)
 
@@ -298,12 +303,16 @@ def lens_answers(camera):
             except subprocess.TimeoutExpired:
                 capture.kill()  # it must not keep the camera: the stream is about to want it
                 try:
-                    capture.communicate(timeout=5)
+                    capture.communicate(timeout=KILL_WAIT_SECONDS)
                 except subprocess.TimeoutExpired:
-                    log("the probe capture did not die when killed")
+                    # Stuck in the kernel with the camera: nothing may be unbound behind it.
+                    raise ToolStuck(f"the probe capture (pid {capture.pid}) did not exit {KILL_WAIT_SECONDS} s "
+                                    "after SIGKILL: it is stuck in the kernel") from None
         if loaded_here:
             try:
                 run(["modprobe", "-r", "i2c-dev"], check=False)
+            except ToolStuck:
+                raise  # nothing may be unbound behind a stuck tool; decide() makes it a failed set-up
             except subprocess.SubprocessError as e:
                 log(f"modprobe -r i2c-dev: {e}")
 
@@ -442,7 +451,12 @@ def write_tuning(camera):
 
 
 def decide(camera):
-    """0 with the lens ready, 0 with nothing to do, or 1; and the verdict to remember for this boot, if any."""
+    """(ready, verdict): ready is True (lens ready), None (nothing to do) or False (a fault); verdict is what to
+    remember for this boot, if anything.
+
+    Raises ToolStuck when a tool stuck in the kernel left the camera drivers unbound (bind_lens); a tool stuck
+    during the probe, before anything is unbound, is a fault with a verdict instead.
+    """
     name = f"{camera.sensor_name} at {camera.device.name}, lens node {dt_path(camera.lens)}"
     if camera.lens_enabled and camera.lens_linked and camera.lens_bound:
         log(f"{name}: lens driver already bound")
