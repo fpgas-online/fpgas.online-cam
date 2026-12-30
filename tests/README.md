@@ -11,8 +11,7 @@ Pi's wall clock (`clockoverlay`), which is what these tests read back.
 `.github/workflows/ci.yml` builds `tests/ci/Dockerfile` and runs
 `tests/ci/e2e.py`, which starts an unprivileged nginx-rtmp (`tests/ci/nginx.conf`
 follows the infra repo's `pib.conf.j2` / `live-hls.conf.j2` -- keep them in
-step -- except the playlist length: `hls_playlist_length 60s` here (line 40), `600s` in `pib.conf.j2`
-(line 45)), runs the real `gst-libcam.sh` with `CAM_SRC=videotestsrc` and
+step), runs the real `gst-libcam.sh` with `CAM_SRC=videotestsrc` and
 `RTMP_DEST=rtmp://127.0.0.1:11935/pib/test`, opens `tests/ci/player.html`
 (the site's video.js 8.4.0) in real Google Chrome and fails if the median
 measured latency exceeds `--max-latency` (8 s; it measures ~4.5 s, and 32 s
