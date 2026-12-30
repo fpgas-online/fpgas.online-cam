@@ -21,7 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # mediamtx for the WebRTC/WHEP leg + its zero-dependency WHEP reader.
-# Same version as fpgas.online-infra roles/cam/webrtc; checksums from the
+# Same version as fpgas.online-infra roles/webrtc (webrtc_mediamtx_version); checksums from the
 # release's checksums.sha256.
 ARG MEDIAMTX_VERSION=1.20.1
 RUN set -e; arch=$(dpkg --print-architecture); \
