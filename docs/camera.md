@@ -32,8 +32,12 @@ over WebRTC (WHEP).
 
 The HLS under `/live` is served with `Cache-Control: no-cache`, because a cached live playlist is stale by
 definition (`stream_server`, `live-hls.conf.j2`, infra main, read 2026-10-07). The board pages embed that
-playlist, and each also offers the direct URL for a desktop player, `vlc https://<domain>/live/pi<N>.m3u8`
-(from the earlier docs page, not re-checked).
+playlist, and each also offers the direct URL for a desktop player,
+`vlc https://<domain>/live/<the Pi's host name>.m3u8` (from the earlier docs page, not re-checked). The address
+form is the site's: `stream_url` in `pibfpgas/src/pibfpgas/pis.py`, printed by
+`pibfpgas/src/pibfpgas/templates/fpga.html` and `ttsite/src/ttsite/templates/ttsite/board.html`
+(fpgas.online-site main b819a34). On 31 Dec 2026, one request as a visitor for one board's playlist at that
+address was answered with a playlist (status 200, first line `#EXTM3U`).
 
 On the gateway, `systemctl status nginx-rtmp mediamtx` and `sudo journalctl -u nginx-rtmp` show whether a stream
 arrives; without `sudo`, journalctl prints "No entries"
