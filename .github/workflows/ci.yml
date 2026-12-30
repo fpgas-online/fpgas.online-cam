@@ -56,7 +56,7 @@ jobs:
   # Glass-to-glass latency of the real pipeline, both legs: gst-libcam.sh
   # (videotestsrc in place of the camera) -> nginx-rtmp, then HLS -> video.js
   # AND mediamtx pulling that stream on demand -> WHEP (configs mirroring the
-  # production stream server and cam/webrtc roles), measured in real
+  # production stream_server and webrtc roles of fpgas.online-infra), measured in real
   # Google Chrome by OCR'ing the clockoverlay out of the displayed
   # frames. See tests/README.md.
   latency:

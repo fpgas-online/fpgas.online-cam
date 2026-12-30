@@ -1,8 +1,11 @@
 # mediamtx for the end-to-end WHEP latency test. Mirrors the production
-# server (fpgas.online-infra roles/cam/webrtc templates/mediamtx.yml.j2):
+# server (fpgas.online-infra roles/webrtc templates/mediamtx.yml.j2):
 # no ingest listener at all - each camera is PULLED over RTMP from
 # nginx-rtmp while somebody watches it - and WHEP out. Keep the deltas in
-# step. Test ports are the production ones + 10000, all on localhost.
+# step. Test ports are the production ones + 10000. The WHEP/API addresses
+# are on localhost; the WebRTC media address (webrtcLocalUDPAddress and
+# webrtcLocalTCPAddress) names no host, so it listens on every address of
+# the container, as production's names none either.
 logLevel: info
 rtsp: no
 rtmp: no
